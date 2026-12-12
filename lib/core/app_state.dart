@@ -8,6 +8,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import '../models/measurement.dart';
 import '../models/stitching_rate.dart';
 import '../models/user_profile.dart';
+import 'metadata/stitching_catalog_metadata.dart';
 import 'measurement_unit.dart';
 
 const bool _loginTimingEnabled =
@@ -1159,7 +1160,7 @@ class AppState extends ChangeNotifier {
   /// Firestore does not allow '/' in document IDs (treated as path separator).
   static String _rateDocId(String dressType) => dressType.replaceAll('/', '_');
 
-  Future<void> loadRates() async {
+  Future<void> loadRates({bool throwOnError = false}) async {
     final timer = Stopwatch()..start();
     _logAppStateTiming('rates_read.start', timer);
     try {
@@ -1174,23 +1175,36 @@ class AppState extends ChangeNotifier {
         _logAppStateTiming('rates_read.seed_defaults.done', timer);
       } else {
         _rates = snap.docs
-            .map(
-              (d) => StitchingRate(
-                dressType: d['dressType'] as String,
-                basePrice: (d['basePrice'] as num).toDouble(),
-                customerPrice: (d['customerPrice'] as num?)?.toDouble(),
-                customerPriceOverride:
-                    d['customerPriceOverride'] as bool? ?? false,
-                notes: d['notes'] as String?,
-              ),
-            )
+            .map((document) {
+              final data = document.data();
+              final name = data['dressType']?.toString().trim();
+              final dressType = name?.isNotEmpty == true
+                  ? name!
+                  : document.id.replaceAll('_', ' / ');
+              final rawBasePrice = data['basePrice'];
+              final rawCustomerPrice = data['customerPrice'];
+              return StitchingRate(
+                dressType: dressType,
+                basePrice: rawBasePrice is num
+                    ? rawBasePrice.toDouble()
+                    : double.tryParse(rawBasePrice?.toString() ?? '') ?? 0,
+                customerPrice: rawCustomerPrice is num
+                    ? rawCustomerPrice.toDouble()
+                    : double.tryParse(rawCustomerPrice?.toString() ?? ''),
+                customerPriceOverride: data['customerPriceOverride'] == true,
+                notes: data['notes']?.toString(),
+              );
+            })
+            .where((rate) => rate.dressType.trim().isNotEmpty)
             .toList();
         notifyListeners();
       }
     } catch (error) {
       _logAppStateTiming('rates_read.failed type=${error.runtimeType}', timer);
-      // Fallback to defaults if Firestore unavailable
-      _loadDefaultRates();
+      if (throwOnError) rethrow;
+      // Keep a previously loaded rate card intact during transient read
+      // failures; seed local defaults only when there is no cached card.
+      if (_rates.isEmpty) _loadDefaultRates();
     }
   }
 
@@ -1204,7 +1218,6 @@ class AppState extends ChangeNotifier {
       StitchingRate(dressType: 'Kurta', basePrice: 400),
       StitchingRate(dressType: 'Shirt', basePrice: 300),
       StitchingRate(dressType: 'Sherwani', basePrice: 2000),
-      StitchingRate(dressType: 'Saree Blouse', basePrice: 250),
       StitchingRate(dressType: 'Trouser/Pant', basePrice: 350),
     ];
     notifyListeners();
@@ -1259,9 +1272,114 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> deleteRate(String dressType) async {
-    _rates.removeWhere((r) => r.dressType == dressType);
+  Future<void> deleteRate(
+    String dressType, {
+    bool includeEquivalentNames = true,
+  }) async {
+    final targetCode = StitchingCatalogMetadata.dressTypeCode(dressType);
+    final targetName = dressType.trim().toLowerCase().replaceAll(
+      RegExp(r'[^a-z0-9]'),
+      '',
+    );
+    final collection = _db.collection('rates');
+    final snapshot = await collection.get();
+    final matchingDocs = snapshot.docs.where((document) {
+      final storedName = document.data()['dressType']?.toString() ??
+          document.id.replaceAll('_', ' / ');
+      if (includeEquivalentNames) {
+        return StitchingCatalogMetadata.dressTypeCode(storedName) ==
+            targetCode;
+      }
+      return storedName.trim().toLowerCase().replaceAll(
+            RegExp(r'[^a-z0-9]'),
+            '',
+          ) ==
+          targetName;
+    }).toList();
+    final canonicalLabel = StitchingCatalogMetadata.dressTypeLabel(dressType);
+    final canonicalName = canonicalLabel?.trim().toLowerCase().replaceAll(
+      RegExp(r'[^a-z0-9]'),
+      '',
+    );
+    final canonicalDocExists = canonicalName != null &&
+        snapshot.docs.any((document) {
+          final storedName = document.data()['dressType']?.toString() ??
+              document.id.replaceAll('_', ' / ');
+          return storedName.trim().toLowerCase().replaceAll(
+                RegExp(r'[^a-z0-9]'),
+                '',
+              ) ==
+              canonicalName;
+        });
+
+    // If the legacy label is the only stored record, removing that label
+    // renames its rate to the canonical dropdown label instead of losing the
+    // rate that customers and Tailors still use for the same garment.
+    if (!includeEquivalentNames &&
+        canonicalLabel != null &&
+        canonicalName != targetName &&
+        !canonicalDocExists &&
+        matchingDocs.isNotEmpty) {
+      final sourceData = matchingDocs.first.data();
+      final rawBasePrice = sourceData['basePrice'];
+      final rawCustomerPrice = sourceData['customerPrice'];
+      final sourceRate = StitchingRate(
+        dressType: canonicalLabel,
+        basePrice: rawBasePrice is num
+            ? rawBasePrice.toDouble()
+            : double.tryParse(rawBasePrice?.toString() ?? '') ?? 0,
+        customerPrice: rawCustomerPrice is num
+            ? rawCustomerPrice.toDouble()
+            : double.tryParse(rawCustomerPrice?.toString() ?? ''),
+        customerPriceOverride: sourceData['customerPriceOverride'] == true,
+        notes: sourceData['notes']?.toString(),
+      );
+      final batch = _db.batch();
+      batch.set(
+        collection.doc(_rateDocId(canonicalLabel)),
+        {
+          ...sourceData,
+          'dressType': canonicalLabel,
+          'updatedAt': FieldValue.serverTimestamp(),
+        },
+        SetOptions(merge: true),
+      );
+      for (final document in matchingDocs) {
+        batch.delete(document.reference);
+      }
+      await batch.commit();
+      _rates.removeWhere(
+        (rate) =>
+            rate.dressType.trim().toLowerCase().replaceAll(
+              RegExp(r'[^a-z0-9]'),
+              '',
+            ) ==
+            targetName,
+      );
+      _rates.add(sourceRate);
+      notifyListeners();
+      return;
+    }
+
+    if (matchingDocs.isEmpty) {
+      await collection.doc(_rateDocId(dressType)).delete();
+    } else {
+      final batch = _db.batch();
+      for (final document in matchingDocs) {
+        batch.delete(document.reference);
+      }
+      await batch.commit();
+    }
+    _rates.removeWhere(
+      (rate) => includeEquivalentNames
+          ? StitchingCatalogMetadata.dressTypeCode(rate.dressType) ==
+                targetCode
+          : rate.dressType.trim().toLowerCase().replaceAll(
+                  RegExp(r'[^a-z0-9]'),
+                  '',
+                ) ==
+                targetName,
+    );
     notifyListeners();
-    await _db.collection('rates').doc(_rateDocId(dressType)).delete();
   }
 }

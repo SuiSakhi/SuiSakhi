@@ -71,6 +71,15 @@ class StoreProductService {
     });
   }
 
+  static Future<StoreProduct?> getProduct(String productId) async {
+    final snapshot = await _products.doc(productId).get();
+    if (!snapshot.exists) return null;
+    return StoreProduct.fromMap(
+      snapshot.id,
+      snapshot.data() ?? const <String, dynamic>{},
+    );
+  }
+
   static Future<String> saveProduct({
     required StoreProduct product,
     required String accountId,
@@ -93,7 +102,8 @@ class StoreProductService {
       final ext = FirebaseStorageHelpers.imageFileExt(
         file.path.isNotEmpty ? file.path : '${entry.key}.jpg',
       );
-      final fileName = '${entry.key}_${DateTime.now().microsecondsSinceEpoch}.$ext';
+      final fileName =
+          '${entry.key}_${DateTime.now().microsecondsSinceEpoch}.$ext';
       final storageRef = _storage.ref(
         'fashion_store_products/$accountId/$profileId/${ref.id}/$fileName',
       );
@@ -139,13 +149,33 @@ class StoreProductService {
       fabricComposition: product.fabricComposition,
       fabricWidth: product.fabricWidth,
       minimumQuantity: product.minimumQuantity,
+      fashionStoreEnabled: product.fashionStoreEnabled,
+      fashionStoreOrderMode: product.fashionStoreOrderMode,
+      lastMarketplaceOrderId: product.lastMarketplaceOrderId,
       sizes: product.sizes,
       colors: product.colors,
       images: imagesByView.values.toList(growable: false),
     );
     final exists = product.productId.isNotEmpty;
+    final partnerProfile = await _db
+        .collection('accounts')
+        .doc(accountId)
+        .collection('profiles')
+        .doc(profileId)
+        .get();
+    final partnerSettings = partnerProfile.data() ?? const <String, dynamic>{};
+    final storeEnabled = partnerSettings['fashionStoreEnabled'] is bool
+        ? partnerSettings['fashionStoreEnabled'] as bool
+        : savedProduct.fashionStoreEnabled;
+    final orderMode = partnerSettings['fashionStoreOrderMode'] == 'direct_order'
+        ? 'direct_order'
+        : partnerSettings['fashionStoreOrderMode'] == 'enquiry'
+        ? 'enquiry'
+        : savedProduct.fashionStoreOrderMode;
     await ref.set({
       ...savedProduct.toFields(),
+      'fashionStoreEnabled': storeEnabled,
+      'fashionStoreOrderMode': orderMode,
       'createdByUid': user.uid,
       'createdAt': exists && product.createdAt != null
           ? Timestamp.fromDate(product.createdAt!)

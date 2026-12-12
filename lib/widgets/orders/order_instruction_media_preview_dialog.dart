@@ -12,11 +12,15 @@ class OrderInstructionMediaPreviewDialog extends StatefulWidget {
     required this.kind,
     this.localFilePath,
     this.storagePath,
-  }) : assert(localFilePath != null || storagePath != null);
+    this.networkUrl,
+  }) : assert(
+         localFilePath != null || storagePath != null || networkUrl != null,
+       );
 
   final String kind;
   final String? localFilePath;
   final String? storagePath;
+  final String? networkUrl;
 
   @override
   State<OrderInstructionMediaPreviewDialog> createState() =>
@@ -39,11 +43,15 @@ class _OrderInstructionMediaPreviewDialogState
   }
 
   Future<void> _initializePlayback() async {
+    var stage = 'resolve_storage_url';
     try {
       late final VideoPlayerController controller;
       final localPath = widget.localFilePath?.trim() ?? '';
+      final directUrl = widget.networkUrl?.trim() ?? '';
       if (localPath.isNotEmpty) {
         controller = VideoPlayerController.file(File(localPath));
+      } else if (directUrl.isNotEmpty) {
+        controller = VideoPlayerController.networkUrl(Uri.parse(directUrl));
       } else {
         final storagePath = widget.storagePath?.trim() ?? '';
         if (storagePath.isEmpty) {
@@ -58,10 +66,22 @@ class _OrderInstructionMediaPreviewDialogState
 
       _controller = controller;
       controller.addListener(_onPlaybackChanged);
+      stage = 'initialize_player';
       await controller.initialize();
       if (!mounted) return;
       setState(() => _loading = false);
     } catch (error) {
+      if (error is FirebaseException) {
+        debugPrint(
+          'Order instruction ${widget.kind} playback failed at $stage: '
+          '${error.plugin}/${error.code}',
+        );
+      } else {
+        debugPrint(
+          'Order instruction ${widget.kind} playback failed at $stage: '
+          '${error.runtimeType}',
+        );
+      }
       if (!mounted) return;
       setState(() {
         _error = error;

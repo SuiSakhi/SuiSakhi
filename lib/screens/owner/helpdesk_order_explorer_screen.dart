@@ -5,8 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/order_sorting.dart';
+import '../../services/order_lifecycle_service.dart';
 import '../../widgets/orders/order_instruction_media_links.dart';
 import '../../widgets/orders/order_stage_progress.dart';
+import '../../widgets/partner/partner_workflow_stage_summary.dart';
 
 String _formatHelpdeskOrderReference(Object? value) {
   final reference = value?.toString().trim() ?? '';
@@ -21,10 +24,12 @@ class HelpdeskOrderExplorerScreen extends StatefulWidget {
     super.key,
     this.initialOrderType = 'all',
     this.initialStatusCategory = 'all',
+    this.initialOrderId,
   });
 
   final String initialOrderType;
   final String initialStatusCategory;
+  final String? initialOrderId;
 
   @override
   State<HelpdeskOrderExplorerScreen> createState() =>
@@ -39,6 +44,8 @@ class _HelpdeskOrderExplorerScreenState
   String? _error;
   late String _selectedOrderType;
   late String _selectedStatusCategory;
+  String _selectedTailoringStage = 'all';
+  String _selectedServiceStage = 'all';
 
   static const _orderTypes = [
     ('all', 'All services'),
@@ -96,10 +103,12 @@ class _HelpdeskOrderExplorerScreenState
           .httpsCallable('listHelpdeskOrders')
           .call(<String, dynamic>{'limit': 500});
       final payload = Map<String, dynamic>.from(result.data as Map);
-      final orders = (payload['orders'] as List<dynamic>? ?? const [])
-          .whereType<Map>()
-          .map((order) => Map<String, dynamic>.from(order))
-          .toList();
+      final orders =
+          (payload['orders'] as List<dynamic>? ?? const [])
+              .whereType<Map>()
+              .map((order) => Map<String, dynamic>.from(order))
+              .toList()
+            ..sort(compareOrderMapsNewestFirst);
       if (!mounted) return;
       setState(() {
         _orders = orders;
@@ -165,12 +174,266 @@ class _HelpdeskOrderExplorerScreenState
 
   List<Map<String, dynamic>> get _filteredOrders {
     final orders = _searchedOrders;
-    if (_selectedStatusCategory == 'all') return orders;
     return orders
-        .where(
-          (order) => _matchesStatusCategory(order, _selectedStatusCategory),
-        )
+        .where((order) {
+          final initialOrderId = widget.initialOrderId?.trim() ?? '';
+          if (initialOrderId.isNotEmpty &&
+              order['orderId']?.toString() != initialOrderId) {
+            return false;
+          }
+          if (_selectedStatusCategory != 'all' &&
+              !_matchesStatusCategory(order, _selectedStatusCategory)) {
+            return false;
+          }
+          if (_selectedOrderType == 'tailoring') {
+            return _selectedTailoringStage == 'all' ||
+                _matchesTailoringStage(order, _selectedTailoringStage);
+          }
+          return _selectedServiceStage == 'all' ||
+              _matchesServiceStage(
+                order,
+                _selectedOrderType,
+                _selectedServiceStage,
+              );
+        })
         .toList(growable: false);
+  }
+
+  bool _matchesServiceStage(
+    Map<String, dynamic> order,
+    String orderType,
+    String stageKey,
+  ) {
+    if (orderType == 'all' || order['orderType'] != orderType) return false;
+    if (_orderStatusCategory(order) == 'cancelled') return false;
+    final stageIndex = int.tryParse(stageKey.replaceFirst('stage_', ''));
+    if (stageIndex == null) return false;
+    return _progressForOrder(order).step == stageIndex;
+  }
+
+  bool _matchesTailoringStage(Map<String, dynamic> order, String stage) {
+    if (order['orderType'] != 'tailoring') return false;
+    final status = (order['orderStatus'] ?? '').toString();
+    final assignment = (order['assignmentStatus'] ?? '').toString();
+    final payment = (order['paymentStatus'] ?? '').toString();
+    final inbound = (order['inboundPickupStatus'] ?? '').toString();
+    final outbound = (order['outboundHandoverStatus'] ?? '').toString();
+    return switch (stage) {
+      'offered' =>
+        assignment == 'offered' ||
+            assignment == 'searching' ||
+            assignment == 'queued_for_dispatch',
+      'accepted' => assignment == 'awaiting_customer_decision',
+      'measurement' =>
+        assignment == 'finalized' &&
+            payment == 'advancePaid' &&
+            !{
+              'completed',
+              'partner_completed',
+            }.contains(order['measurementStatus']),
+      'pickup' =>
+        assignment == 'finalized' &&
+            {'awaiting_assignment', 'assigned'}.contains(inbound),
+      'collected' => {
+        'collectedFromCustomer',
+        'receivedAtTailor',
+      }.contains(inbound),
+      'stitching' => status == 'inStitching',
+      'quality' => status == 'qcPending',
+      'qcPassed' => status == 'qcPassed',
+      'payment' =>
+        (assignment == 'awaiting_customer_decision' &&
+                payment == 'pending_payment') ||
+            (status == 'readyForPickup' && payment != 'fullyPaid'),
+      'ready' =>
+        status == 'readyForPickup' &&
+            payment == 'fullyPaid' &&
+            !{'assigned', 'in_transit', 'delivered'}.contains(outbound),
+      'withPartner' => {'assigned', 'in_transit'}.contains(outbound),
+      'delivered' =>
+        order['assignmentVersion'] == 'v1'
+            ? outbound == 'delivered' || order['deliveredAt'] != null
+            : status == 'delivered',
+      _ => true,
+    };
+  }
+
+  List<PartnerWorkflowStage> _tailoringStages() {
+    final tailoring = _searchedOrders
+        .where((order) => order['orderType'] == 'tailoring')
+        .toList(growable: false);
+    int count(String key) => tailoring
+        .where((order) => key == 'all' || _matchesTailoringStage(order, key))
+        .length;
+    return [
+      PartnerWorkflowStage(
+        key: 'all',
+        label: 'All tailoring',
+        count: count('all'),
+        icon: Icons.grid_view_rounded,
+        color: const Color(0xFFB0005A),
+      ),
+      PartnerWorkflowStage(
+        key: 'offered',
+        label: 'Offered / pending',
+        count: count('offered'),
+        icon: Icons.mark_email_unread_outlined,
+        color: const Color(0xFFFF9800),
+      ),
+      PartnerWorkflowStage(
+        key: 'accepted',
+        label: 'Accepted · customer review',
+        count: count('accepted'),
+        icon: Icons.fact_check_outlined,
+        color: const Color(0xFF2196F3),
+      ),
+      PartnerWorkflowStage(
+        key: 'measurement',
+        label: 'Measurement',
+        count: count('measurement'),
+        icon: Icons.straighten_rounded,
+        color: const Color(0xFF795548),
+      ),
+      PartnerWorkflowStage(
+        key: 'pickup',
+        label: 'Pickup pending',
+        count: count('pickup'),
+        icon: Icons.shopping_bag_outlined,
+        color: const Color(0xFF00BCD4),
+      ),
+      PartnerWorkflowStage(
+        key: 'collected',
+        label: 'Collected / at Tailor',
+        count: count('collected'),
+        icon: Icons.checkroom_outlined,
+        color: const Color(0xFF3F51B5),
+      ),
+      PartnerWorkflowStage(
+        key: 'stitching',
+        label: 'Stitching',
+        count: count('stitching'),
+        icon: Icons.content_cut_rounded,
+        color: const Color(0xFF2196F3),
+      ),
+      PartnerWorkflowStage(
+        key: 'quality',
+        label: 'Quality check',
+        count: count('quality'),
+        icon: Icons.fact_check_rounded,
+        color: const Color(0xFFFF5722),
+      ),
+      PartnerWorkflowStage(
+        key: 'qcPassed',
+        label: 'QC passed',
+        count: count('qcPassed'),
+        icon: Icons.verified_outlined,
+        color: const Color(0xFF4CAF50),
+      ),
+      PartnerWorkflowStage(
+        key: 'payment',
+        label: 'Payment pending',
+        count: count('payment'),
+        icon: Icons.payments_outlined,
+        color: const Color(0xFFE91E63),
+      ),
+      PartnerWorkflowStage(
+        key: 'ready',
+        label: 'Ready for delivery',
+        count: count('ready'),
+        icon: Icons.inventory_2_outlined,
+        color: const Color(0xFF9C27B0),
+      ),
+      PartnerWorkflowStage(
+        key: 'withPartner',
+        label: 'With delivery Partner',
+        count: count('withPartner'),
+        icon: Icons.local_shipping_outlined,
+        color: const Color(0xFF00BCD4),
+      ),
+      PartnerWorkflowStage(
+        key: 'delivered',
+        label: 'Delivered',
+        count: count('delivered'),
+        icon: Icons.task_alt_rounded,
+        color: const Color(0xFF4CAF50),
+      ),
+    ];
+  }
+
+  List<String> _serviceProgressLabels(String orderType) => switch (orderType) {
+    'garment_care' => const [
+      'New',
+      'Pickup',
+      'Care',
+      'Return / delivery',
+      'Complete',
+    ],
+    'quick_care' => const [
+      'Request',
+      'Accepted',
+      'In service',
+      'Customer / payment',
+      'Delivery',
+      'Closed',
+    ],
+    'measurements' => const ['Assigned', 'Scheduled', 'Visit', 'Submitted'],
+    _ => const [
+      'New',
+      'Accepted',
+      'In progress',
+      'Awaiting delivery',
+      'Complete',
+    ],
+  };
+
+  List<PartnerWorkflowStage> _serviceStages(String orderType) {
+    final serviceOrders = _searchedOrders
+        .where((order) => order['orderType'] == orderType)
+        .toList(growable: false);
+    final labels = _serviceProgressLabels(orderType);
+    const icons = [
+      Icons.fiber_new_rounded,
+      Icons.assignment_turned_in_outlined,
+      Icons.work_outline_rounded,
+      Icons.local_shipping_outlined,
+      Icons.task_alt_rounded,
+    ];
+    const colors = [
+      Color(0xFFB0005A),
+      Color(0xFFFF9800),
+      Color(0xFF2196F3),
+      Color(0xFF00ACC1),
+      Color(0xFF4CAF50),
+    ];
+    final total = serviceOrders.length;
+    return [
+      PartnerWorkflowStage(
+        key: 'all',
+        label: switch (orderType) {
+          'garment_care' => 'All care orders',
+          'quick_care' => 'All Quick Care',
+          'measurements' => 'All measurements',
+          _ => 'All other orders',
+        },
+        count: total,
+        icon: Icons.grid_view_rounded,
+        color: const Color(0xFFB0005A),
+      ),
+      for (var index = 0; index < labels.length; index++)
+        PartnerWorkflowStage(
+          key: 'stage_$index',
+          label: labels[index],
+          count: serviceOrders
+              .where(
+                (order) =>
+                    _orderStatusCategory(order) != 'cancelled' &&
+                    _progressForOrder(order).step == index,
+              )
+              .length,
+          icon: icons[index % icons.length],
+          color: colors[index % colors.length],
+        ),
+    ];
   }
 
   bool _matchesStatusCategory(Map<String, dynamic> order, String category) {
@@ -221,6 +484,47 @@ class _HelpdeskOrderExplorerScreenState
     if (hasAny({'cancelled', 'canceled', 'rejected', 'failed'})) {
       return 'cancelled';
     }
+
+    if (type == 'tailoring') {
+      final productionAssignment = order['assignmentVersion'] == 'v1';
+      final outbound = normalize(order['outboundHandoverStatus']);
+      final explicitlyDelivered =
+          outbound == 'delivered' || order['deliveredAt'] != null;
+      if (explicitlyDelivered ||
+          (!productionAssignment &&
+              hasAny({
+                'completed',
+                'servicecompleted',
+                'delivered',
+                'closed',
+                'resolved',
+                'returned',
+              }))) {
+        return 'completed';
+      }
+      if (assignment == 'needsadminfollowup') return 'needs_admin';
+      if (assignment == 'awaitingcustomerdecision' ||
+          (orderStatus == 'readyforpickup' && payment != 'fullypaid')) {
+        return 'awaiting_customer';
+      }
+      if (assignment == 'offered') return 'offered';
+      if (assignment == 'searching' ||
+          assignment == 'queuedfordispatch' ||
+          assignment == 'reassigning') {
+        return 'new_waiting';
+      }
+      if (assignment == 'finalized') {
+        if (outbound == 'intransit' ||
+            hasAny({'readyforpickup', 'awaitingdelivery', 'outfordelivery'})) {
+          return 'awaiting_delivery';
+        }
+        if (hasAny({'inprogress', 'inproduction', 'processing'})) {
+          return 'in_progress';
+        }
+        return 'accepted';
+      }
+    }
+
     if (hasAny({
       'completed',
       'servicecompleted',
@@ -267,26 +571,6 @@ class _HelpdeskOrderExplorerScreenState
       if (hasAny({'partnerassigned', 'offered', 'assigned'})) return 'offered';
       if (hasAny({'requestsubmitted', 'searching', 'queued', 'new'})) {
         return 'new_waiting';
-      }
-    }
-
-    if (type == 'tailoring') {
-      if (assignment == 'needsadminfollowup') return 'needs_admin';
-      if (assignment == 'awaitingcustomerdecision') return 'awaiting_customer';
-      if (assignment == 'offered') return 'offered';
-      if (assignment == 'searching' ||
-          assignment == 'queuedfordispatch' ||
-          assignment == 'reassigning') {
-        return 'new_waiting';
-      }
-      if (assignment == 'finalized') {
-        if (hasAny({'readyforpickup', 'awaitingdelivery', 'outfordelivery'})) {
-          return 'awaiting_delivery';
-        }
-        if (hasAny({'inprogress', 'inproduction', 'processing'})) {
-          return 'in_progress';
-        }
-        return 'accepted';
       }
     }
 
@@ -368,6 +652,15 @@ class _HelpdeskOrderExplorerScreenState
     final category = _orderStatusCategory(order);
     final type = order['orderType']?.toString() ?? '';
     if (type == 'tailoring') {
+      final outbound = (order['outboundHandoverStatus'] ?? '').toString();
+      final handedOverAt = order['outboundHandoverHandedOverAt'];
+      final handoverRecorded =
+          handedOverAt != null && handedOverAt.toString().trim().isNotEmpty;
+      final currentStep = outbound == 'in_transit'
+          ? handoverRecorded
+                ? 7
+                : 6
+          : 5;
       return (
         stages: const [
           'New',
@@ -375,6 +668,9 @@ class _HelpdeskOrderExplorerScreenState
           'Accepted',
           'Stitching',
           'Quality',
+          'Ready',
+          'Partner accepted',
+          'Handed over',
           'Delivered',
         ],
         step: switch (category) {
@@ -382,8 +678,8 @@ class _HelpdeskOrderExplorerScreenState
           'offered' => 1,
           'accepted' => 2,
           'in_progress' => 3,
-          'awaiting_delivery' => 4,
-          'completed' => 5,
+          'awaiting_delivery' => currentStep,
+          'completed' => 8,
           'needs_admin' => 1,
           _ => 0,
         },
@@ -409,15 +705,17 @@ class _HelpdeskOrderExplorerScreenState
           'Request',
           'Accepted',
           'In service',
-          'Payment',
+          'Customer / payment',
+          'Delivery',
           'Closed',
         ],
         step: switch (category) {
           'new_waiting' => 0,
           'offered' || 'accepted' => 1,
           'in_progress' || 'needs_admin' => 2,
-          'awaiting_customer' || 'awaiting_delivery' => 3,
-          'completed' => 4,
+          'awaiting_customer' => 3,
+          'awaiting_delivery' => 4,
+          'completed' => 5,
           _ => 0,
         },
       );
@@ -435,12 +733,19 @@ class _HelpdeskOrderExplorerScreenState
       );
     }
     return (
-      stages: const ['New', 'Accepted', 'In progress', 'Complete'],
+      stages: const [
+        'New',
+        'Accepted',
+        'In progress',
+        'Awaiting delivery',
+        'Complete',
+      ],
       step: switch (category) {
         'new_waiting' || 'offered' => 0,
         'accepted' => 1,
-        'in_progress' || 'awaiting_customer' || 'awaiting_delivery' => 2,
-        'completed' => 3,
+        'in_progress' || 'awaiting_customer' => 2,
+        'awaiting_delivery' => 3,
+        'completed' => 4,
         _ => 0,
       },
     );
@@ -462,6 +767,20 @@ class _HelpdeskOrderExplorerScreenState
   }
 
   String _ordersTitle() {
+    if (_selectedOrderType == 'tailoring' && _selectedTailoringStage != 'all') {
+      final stage = _tailoringStages().firstWhere(
+        (item) => item.key == _selectedTailoringStage,
+      );
+      return 'Tailoring · ${stage.label}';
+    }
+    if (_selectedOrderType != 'all' &&
+        _selectedOrderType != 'tailoring' &&
+        _selectedServiceStage != 'all') {
+      final stage = _serviceStages(
+        _selectedOrderType,
+      ).firstWhere((item) => item.key == _selectedServiceStage);
+      return '${_typeLabel(_selectedOrderType)} · ${stage.label}';
+    }
     final typeLabel = switch (_selectedOrderType) {
       'tailoring' => 'Tailoring orders',
       'garment_care' => 'Garment Care orders',
@@ -493,9 +812,12 @@ class _HelpdeskOrderExplorerScreenState
         ),
       ],
     ),
-    body: Column(
-      children: [
-        Padding(
+    body: RefreshIndicator(
+      onRefresh: _loadOrders,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+        SliverToBoxAdapter(child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: TextField(
             controller: _search,
@@ -511,8 +833,8 @@ class _HelpdeskOrderExplorerScreenState
               ),
             ),
           ),
-        ),
-        SizedBox(
+        )),
+        SliverToBoxAdapter(child: SizedBox(
           height: 52,
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -524,13 +846,53 @@ class _HelpdeskOrderExplorerScreenState
               final count = _orderTypeCount(type.$1);
               return ChoiceChip(
                 selected: _selectedOrderType == type.$1,
-                onSelected: (_) => setState(() => _selectedOrderType = type.$1),
+                onSelected: (_) => setState(() {
+                  _selectedOrderType = type.$1;
+                  _selectedTailoringStage = 'all';
+                  _selectedServiceStage = 'all';
+                }),
                 label: Text('${type.$2} ($count)'),
               );
             },
           ),
-        ),
-        SizedBox(
+        )),
+        if (_selectedOrderType == 'tailoring')
+          SliverToBoxAdapter(child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: PartnerWorkflowStageSummary(
+              title: 'Tailoring order progress',
+              stages: _tailoringStages(),
+              selectedStage: _selectedTailoringStage,
+              compact: true,
+              compactTileHeight: 60,
+              onStageSelected: (stage) => setState(() {
+                _selectedTailoringStage = stage;
+                _selectedStatusCategory = 'all';
+              }),
+            ),
+          )),
+        if (_selectedOrderType != 'all' && _selectedOrderType != 'tailoring')
+          SliverToBoxAdapter(child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: PartnerWorkflowStageSummary(
+              title: switch (_selectedOrderType) {
+                'garment_care' => 'Garment Care order progress',
+                'quick_care' => 'Quick Care order progress',
+                'measurements' => 'Measurement order progress',
+                _ => 'Other / brand order progress',
+              },
+              stages: _serviceStages(_selectedOrderType),
+              selectedStage: _selectedServiceStage,
+              compact: true,
+              compactTileHeight: 60,
+              onStageSelected: (stage) => setState(() {
+                _selectedServiceStage = stage;
+                _selectedTailoringStage = 'all';
+                _selectedStatusCategory = 'all';
+              }),
+            ),
+          )),
+        SliverToBoxAdapter(child: SizedBox(
           height: 52,
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
@@ -541,24 +903,35 @@ class _HelpdeskOrderExplorerScreenState
               final category = _statusCategories[index];
               return ChoiceChip(
                 selected: _selectedStatusCategory == category.$1,
-                onSelected: (_) =>
-                    setState(() => _selectedStatusCategory = category.$1),
+                onSelected: (_) => setState(() {
+                  _selectedStatusCategory = category.$1;
+                  _selectedTailoringStage = 'all';
+                  _selectedServiceStage = 'all';
+                }),
                 label: Text(
                   '${category.$2} (${_statusCategoryCount(category.$1)})',
                 ),
               );
             },
           ),
-        ),
-        Expanded(child: _buildOrders(context)),
-      ],
+        )),
+        _buildOrders(context),
+        ],
+      ),
     ),
   );
 
   Widget _buildOrders(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) {
+      return const SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
     if (_error != null) {
-      return Center(
+      return SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(
@@ -574,36 +947,84 @@ class _HelpdeskOrderExplorerScreenState
             ],
           ),
         ),
+        ),
       );
     }
     final orders = _filteredOrders;
     if (orders.isEmpty) {
-      return const Center(child: Text('No matching orders found.'));
+      return const SliverFillRemaining(
+        hasScrollBody: false,
+        child: Center(child: Text('No matching orders found.')),
+      );
     }
-    return RefreshIndicator(
-      onRefresh: _loadOrders,
-      child: ListView.separated(
+    return SliverPadding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-        itemCount: orders.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 6),
-        itemBuilder: (context, index) {
+        sliver: SliverList(
+          delegate: SliverChildBuilderDelegate((context, index) {
           final order = orders[index];
           final type = _typeLabel(order['orderType']?.toString() ?? '');
           final id = order['orderId']?.toString() ?? '';
           final paymentFollowup =
               order['orderType'] == 'quick_care' &&
               _needsQuickCarePaymentFollowup(order);
+          final tailoringPaymentDue =
+              order['orderType'] == 'tailoring' &&
+              ((order['assignmentStatus'] == 'awaiting_customer_decision' &&
+                      order['paymentStatus'] == 'pending_payment') ||
+                  (order['orderStatus'] == 'readyForPickup' &&
+                      order['paymentStatus'] != 'fullyPaid'));
           final expectedAt = DateTime.tryParse(
             (order['expectedCompletionAt'] ?? '').toString(),
           );
           final servicePincode = (order['servicePincode'] ?? '').toString();
-          final statusText = paymentFollowup
-              ? 'Payment follow-up'
+          final balanceAmount = order['balanceAmount'] is num
+              ? (order['balanceAmount'] as num).toDouble()
+              : 0.0;
+          final advanceAmount = order['advanceAmount'] is num
+              ? (order['advanceAmount'] as num).toDouble()
+              : 0.0;
+          final paymentDueAmount =
+              order['assignmentStatus'] == 'awaiting_customer_decision'
+              ? advanceAmount
+              : balanceAmount;
+          final statusText = paymentFollowup || tailoringPaymentDue
+              ? 'Payment pending${tailoringPaymentDue && paymentDueAmount > 0 ? ' · ₹${paymentDueAmount.toStringAsFixed(0)}' : ''}'
               : _statusCategoryLabel(order);
+          final assignmentStatus = (order['assignmentStatus'] ?? '').toString();
+          final routedPartnerName = (order['routedPartnerName'] ?? '')
+              .toString()
+              .trim();
+          final measurementPartnerName = (order['measurementPartnerName'] ?? '')
+              .toString()
+              .trim();
+          final pickupPartnerName = (order['pickupPartnerName'] ?? '')
+              .toString()
+              .trim();
+          final deliveryPartnerName = (order['deliveryPartnerName'] ?? '')
+              .toString()
+              .trim();
+          final routingParts = <String>[];
+          if (assignmentStatus == 'offered') {
+            routingParts.add(
+              'Offer sent to ${routedPartnerName.isEmpty ? 'Tailor partner' : routedPartnerName}',
+            );
+          } else if (routedPartnerName.isNotEmpty) {
+            routingParts.add('Tailor · $routedPartnerName');
+          }
+          if (measurementPartnerName.isNotEmpty) {
+            routingParts.add('Measurement · $measurementPartnerName');
+          }
+          if (pickupPartnerName.isNotEmpty) {
+            routingParts.add('Pickup / delivery · $pickupPartnerName');
+          }
+          if (deliveryPartnerName.isNotEmpty) {
+            routingParts.add('Return delivery · $deliveryPartnerName');
+          }
+          final routingText = routingParts.join('  •  ');
           final progress = _progressForOrder(order);
           return Card(
             color: Colors.white,
-            margin: EdgeInsets.zero,
+            margin: const EdgeInsets.only(bottom: 6),
             child: ListTile(
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 14,
@@ -644,6 +1065,20 @@ class _HelpdeskOrderExplorerScreenState
                         color: Color(0xFF777286),
                       ),
                     ),
+                    if (routingText.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          routingText,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: assignmentStatus == 'offered'
+                                ? const Color(0xFFB0005A)
+                                : const Color(0xFF456B4A),
+                          ),
+                        ),
+                      ),
                     OrderStageProgress(
                       stages: progress.stages,
                       currentStep: progress.step,
@@ -653,16 +1088,19 @@ class _HelpdeskOrderExplorerScreenState
               ),
               isThreeLine: true,
               trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => showHelpdeskOrderDetails(
-                context,
-                orderId: id,
-                orderType: order['orderType']?.toString() ?? '',
-              ),
+              onTap: () async {
+                await showHelpdeskOrderDetails(
+                  context,
+                  orderId: id,
+                  orderType: order['orderType']?.toString() ?? '',
+                );
+                if (mounted) _loadOrders();
+              },
             ),
           );
-        },
-      ),
-    );
+          }, childCount: orders.length),
+        ),
+      );
   }
 }
 
@@ -738,6 +1176,7 @@ class _HelpdeskOrderDetailsSheetState
     extends State<_HelpdeskOrderDetailsSheet> {
   bool _cancelling = false;
   bool _assigning = false;
+  bool _reviewingCancellationFee = false;
 
   Future<void> _assignQuickCarePartner() async {
     setState(() => _assigning = true);
@@ -929,6 +1368,289 @@ class _HelpdeskOrderDetailsSheetState
     }
   }
 
+  Future<void> _reviewCancellationFee(double currentFee) async {
+    final feeController = TextEditingController(
+      text: currentFee.toStringAsFixed(2),
+    );
+    final reasonController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Review cancellation fee'),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Set the approved fee. Enter 0 to waive it. The amount cannot exceed what the customer has paid.',
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: feeController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Approved cancellation fee (₹)',
+                ),
+                validator: (value) {
+                  final amount = double.tryParse((value ?? '').trim());
+                  return amount == null || amount < 0
+                      ? 'Enter zero or a positive amount.'
+                      : null;
+                },
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: reasonController,
+                maxLength: 500,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Review reason (required)',
+                  alignLabelWithHint: true,
+                ),
+                validator: (value) => (value ?? '').trim().length < 5
+                    ? 'Enter at least 5 characters.'
+                    : null,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (!formKey.currentState!.validate()) return;
+              Navigator.pop(dialogContext, <String, dynamic>{
+                'amount': double.parse(feeController.text.trim()),
+                'reason': reasonController.text.trim(),
+              });
+            },
+            child: const Text('Save review'),
+          ),
+        ],
+      ),
+    );
+    feeController.dispose();
+    reasonController.dispose();
+    if (result == null || !mounted) return;
+    setState(() => _reviewingCancellationFee = true);
+    try {
+      final amount = result['amount'] as double;
+      await FirebaseFunctions.instance
+          .httpsCallable('adjustOrderCancellationFee')
+          .call(<String, dynamic>{
+            'orderId': widget.orderId,
+            'adjustedFeeAmount': amount,
+            'reason': result['reason'],
+          });
+      if (!mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            amount == 0
+                ? 'Fee waived with a recorded reason. Refund is pending payment review.'
+                : 'Cancellation fee review saved. Refund status is updated.',
+          ),
+        ),
+      );
+    } on FirebaseFunctionsException catch (error) {
+      if (!mounted) return;
+      setState(() => _reviewingCancellationFee = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message ?? 'Could not update this fee.')),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _reviewingCancellationFee = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not update this fee. Please retry.'),
+        ),
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>?> _chooseProductionPartner(
+    List<Map<String, dynamic>> candidates, {
+    required String title,
+  }) => showModalBottomSheet<Map<String, dynamic>>(
+    context: context,
+    showDragHandle: true,
+    useSafeArea: true,
+    builder: (sheetContext) => ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Text(
+            title,
+            style: Theme.of(sheetContext).textTheme.titleLarge,
+          ),
+        ),
+        for (final candidate in candidates)
+          Card(
+            color: Colors.white,
+            child: ListTile(
+              leading: const CircleAvatar(
+                child: Icon(Icons.local_shipping_outlined),
+              ),
+              title: Text(candidate['displayName']?.toString() ?? 'Partner'),
+              subtitle: Text(
+                '${_partnerTypeLabel(candidate['partnerType']?.toString() ?? '')} · '
+                'PINs: ${(candidate['serviceAreaPincodes'] as List<dynamic>? ?? const []).join(', ')}',
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => Navigator.pop(sheetContext, candidate),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  String _partnerTypeLabel(String value) => switch (value) {
+    'measurementPartner' => 'Measurement Partner',
+    'deliveryPartner' => 'Delivery Partner',
+    'tailor' => 'Tailor Partner',
+    _ => 'SuiSakhi Partner',
+  };
+
+  Future<void> _assignProductionPartner({required bool inbound}) async {
+    setState(() => _assigning = true);
+    try {
+      final candidateCallable = inbound
+          ? 'getAdminInboundPickupCandidates'
+          : 'getAdminOutboundHandoverCandidates';
+      final candidatesResult = await FirebaseFunctions.instance
+          .httpsCallable(candidateCallable)
+          .call(<String, dynamic>{'orderId': widget.orderId});
+      final payload = Map<String, dynamic>.from(candidatesResult.data as Map);
+      final candidates = (payload['candidates'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((candidate) => Map<String, dynamic>.from(candidate))
+          .toList(growable: false);
+      if (!mounted) return;
+      setState(() => _assigning = false);
+      if (candidates.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No eligible partner is available for this order PIN.',
+            ),
+          ),
+        );
+        return;
+      }
+      final selected = await _chooseProductionPartner(
+        candidates,
+        title: inbound ? 'Assign pickup partner' : 'Assign delivery partner',
+      );
+      if (selected == null || !mounted) return;
+      setState(() => _assigning = true);
+      final endpoint = inbound
+          ? 'assignInboundPickupPartner'
+          : 'assignAdminOutboundHandoverPartner';
+      await FirebaseFunctions.instance
+          .httpsCallable(endpoint)
+          .call(<String, dynamic>{
+            'orderId': widget.orderId,
+            'accountId': selected['accountId'],
+            'profileId': selected['profileId'],
+            'partnerType': selected['partnerType'],
+          });
+      if (!mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${selected['displayName'] ?? 'Partner'} assigned for ${inbound ? 'fabric pickup' : 'return delivery'}.',
+          ),
+        ),
+      );
+    } on FirebaseFunctionsException catch (error) {
+      if (!mounted) return;
+      setState(() => _assigning = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message ?? 'Could not assign Partner.')),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _assigning = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not assign Partner. Please retry.'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _assignMeasurementPartner() async {
+    setState(() => _assigning = true);
+    try {
+      final candidates =
+          await OrderLifecycleService.getAdminMeasurementPartnerCandidates(
+            widget.orderId,
+          );
+      if (!mounted) return;
+      setState(() => _assigning = false);
+      if (candidates.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No online Measurement Partner is eligible for this order.',
+            ),
+          ),
+        );
+        return;
+      }
+      final selected = await _chooseProductionPartner(
+        candidates,
+        title: 'Assign Measurement Partner',
+      );
+      if (selected == null || !mounted) return;
+      setState(() => _assigning = true);
+      await OrderLifecycleService.assignAdminMeasurementPartner(
+        orderId: widget.orderId,
+        accountId: selected['accountId']?.toString() ?? '',
+        profileId: selected['profileId']?.toString() ?? '',
+      );
+      if (!mounted) return;
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${selected['displayName'] ?? 'Measurement Partner'} assigned. They will schedule a new appointment.',
+          ),
+        ),
+      );
+    } on FirebaseFunctionsException catch (error) {
+      if (!mounted) return;
+      setState(() => _assigning = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error.message ?? 'Could not assign Measurement Partner.',
+          ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _assigning = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not assign Measurement Partner. Please retry.'),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final canCancel = widget.data['canCancel'] == true;
@@ -939,6 +1661,58 @@ class _HelpdeskOrderDetailsSheetState
     final customer = widget.data['customer'] is Map
         ? Map<String, dynamic>.from(widget.data['customer'] as Map)
         : <String, dynamic>{};
+    final unavailableSections =
+        (widget.data['unavailableSections'] as List<dynamic>? ?? const [])
+            .map((section) {
+              final name = section.toString();
+              return name.startsWith('service_job_events:')
+                  ? 'service job history'
+                  : name.replaceAll('_', ' ');
+            })
+            .toSet()
+            .toList(growable: false);
+    final isProductionTailoring =
+        widget.orderType == 'tailoring' && order['assignmentVersion'] == 'v1';
+    final canAssignInbound =
+        isProductionTailoring &&
+        ['advancePaid', 'fullyPaid'].contains(order['paymentStatus']) &&
+        [
+          'awaiting_assignment',
+          'assigned',
+        ].contains(order['inboundPickupStatus']);
+    final canAssignOutbound =
+        isProductionTailoring &&
+        order['status'] == 'readyForPickup' &&
+        order['paymentStatus'] == 'fullyPaid' &&
+        [
+          'awaiting_assignment',
+          'assigned',
+        ].contains(order['outboundHandoverStatus']) &&
+        order['outboundHandoverAcceptedAt'] == null;
+    final canAssignMeasurement =
+        isProductionTailoring &&
+        ['advancePaid', 'fullyPaid'].contains(order['paymentStatus']) &&
+        order['measurementStatus'] != 'completed' &&
+        order['measurementSubmissionStatus'] != 'completed' &&
+        ![
+          'cancelled',
+          'inStitching',
+          'qcPending',
+          'qcPassed',
+          'readyForPickup',
+          'outForDelivery',
+          'delivered',
+        ].contains(order['status']);
+    final cancellationFeeAmount =
+        (order['cancellationFeeAmount'] as num?)?.toDouble() ?? 0;
+    final canReviewCancellationFee =
+        widget.orderType == 'tailoring' &&
+        [
+          'cancelled',
+          'canceled',
+        ].contains(order['orderStatus'] ?? order['status']) &&
+        cancellationFeeAmount > 0 &&
+        order['cancellationFeeReviewStatus'] != 'reviewed';
     return Padding(
       padding: EdgeInsets.fromLTRB(
         18,
@@ -972,22 +1746,76 @@ class _HelpdeskOrderDetailsSheetState
               child: ListView(
                 controller: scrollController,
                 children: [
+                  if (unavailableSections.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF4DF),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        'Some details could not be loaded (${unavailableSections.join(', ')}). Available order details are shown. Close and reopen this order to retry.',
+                        style: const TextStyle(color: Color(0xFF72551E)),
+                      ),
+                    ),
                   if (isQuickCare && order.isNotEmpty)
                     _QuickCareOverview(order: order, customer: customer),
+                  if (widget.orderType == 'tailoring' &&
+                      order['assignmentVersion'] == 'v1')
+                    _TailoringRoutingOverview(
+                      routing: widget.data['routing'] is Map
+                          ? Map<String, dynamic>.from(
+                              widget.data['routing'] as Map,
+                            )
+                          : null,
+                      order: order,
+                    ),
+                  if (widget.orderType == 'garment_care')
+                    _GarmentCareOperationsTimeline(
+                      serviceJobs:
+                          (widget.data['serviceJobs'] as List<dynamic>? ??
+                                  const [])
+                              .whereType<Map>()
+                              .map((item) => Map<String, dynamic>.from(item))
+                              .toList(growable: false),
+                      history:
+                          (widget.data['serviceJobHistory'] as List<dynamic>? ??
+                                  const [])
+                              .whereType<Map>()
+                              .map((item) => Map<String, dynamic>.from(item))
+                              .toList(growable: false),
+                      shipments:
+                          (widget.data['shipments'] as List<dynamic>? ??
+                                  const [])
+                              .whereType<Map>()
+                              .map((item) => Map<String, dynamic>.from(item))
+                              .toList(growable: false),
+                      invoices:
+                          (widget.data['invoices'] as List<dynamic>? ??
+                                  const [])
+                              .whereType<Map>()
+                              .map((item) => Map<String, dynamic>.from(item))
+                              .toList(growable: false),
+                      custodyEvents:
+                          (widget.data['custodyEvents'] as List<dynamic>? ??
+                                  const [])
+                              .whereType<Map>()
+                              .map((item) => Map<String, dynamic>.from(item))
+                              .toList(growable: false),
+                    ),
                   for (final key
                       in isQuickCare
                           ? const <String>[]
                           : [
                               'order',
                               'customer',
-                              'assignmentState',
                               'items',
                               'deliveryGroups',
                               'serviceJobs',
                               'shipments',
                               'invoices',
                               'custodyEvents',
-                              'events',
                             ])
                     if (widget.data[key] != null)
                       _DetailExpansion(
@@ -1003,6 +1831,13 @@ class _HelpdeskOrderDetailsSheetState
                               .whereType<Map>()
                               .map((event) => Map<String, dynamic>.from(event))
                               .toList(),
+                    ),
+                  if (!isQuickCare && widget.data['events'] is List)
+                    _CoreOrderHistorySection(
+                      events: (widget.data['events'] as List<dynamic>)
+                          .whereType<Map>()
+                          .map((event) => Map<String, dynamic>.from(event))
+                          .toList(),
                     ),
                   if (widget.orderType == 'quick_care' &&
                       ((widget.data['order'] as Map?)?['quickCareEvidence']
@@ -1030,6 +1865,41 @@ class _HelpdeskOrderDetailsSheetState
                 ],
               ),
             ),
+            if (canAssignMeasurement ||
+                canAssignInbound ||
+                canAssignOutbound) ...[
+              if (canAssignMeasurement)
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _assigning ? null : _assignMeasurementPartner,
+                    icon: const Icon(Icons.straighten_rounded),
+                    label: const Text('Assign / change Measurement Partner'),
+                  ),
+                ),
+              if (canAssignInbound)
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _assigning
+                        ? null
+                        : () => _assignProductionPartner(inbound: true),
+                    icon: const Icon(Icons.shopping_bag_outlined),
+                    label: const Text('Assign / change fabric pickup partner'),
+                  ),
+                ),
+              if (canAssignOutbound)
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _assigning
+                        ? null
+                        : () => _assignProductionPartner(inbound: false),
+                    icon: const Icon(Icons.local_shipping_outlined),
+                    label: const Text('Assign / change delivery partner'),
+                  ),
+                ),
+            ],
             if (canCancel)
               SizedBox(
                 width: double.infinity,
@@ -1044,6 +1914,27 @@ class _HelpdeskOrderDetailsSheetState
                       : const Icon(Icons.cancel_outlined),
                   label: Text(
                     _cancelling ? 'Cancelling…' : 'Cancel Quick Care booking',
+                  ),
+                ),
+              ),
+            if (canReviewCancellationFee)
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _reviewingCancellationFee
+                      ? null
+                      : () => _reviewCancellationFee(cancellationFeeAmount),
+                  icon: _reviewingCancellationFee
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.price_change_outlined),
+                  label: Text(
+                    _reviewingCancellationFee
+                        ? 'Saving fee review…'
+                        : 'Review / adjust cancellation fee',
                   ),
                 ),
               ),
@@ -1082,7 +1973,6 @@ class _HelpdeskOrderDetailsSheetState
 String _detailLabel(String key) => switch (key) {
   'order' => 'Order and customer details',
   'customer' => 'Customer contact and profile',
-  'assignmentState' => 'Tailoring assignment',
   'items' => 'Garments / service items',
   'deliveryGroups' => 'Service groups',
   'serviceJobs' => 'Garment Care service jobs',
@@ -1092,6 +1982,136 @@ String _detailLabel(String key) => switch (key) {
   'events' => 'Order history',
   _ => key,
 };
+
+class _TailoringRoutingOverview extends StatelessWidget {
+  const _TailoringRoutingOverview({required this.routing, required this.order});
+
+  final Map<String, dynamic>? routing;
+  final Map<String, dynamic> order;
+
+  @override
+  Widget build(BuildContext context) {
+    final data = routing ?? const <String, dynamic>{};
+    final offer = data['currentOffer'] is Map
+        ? Map<String, dynamic>.from(data['currentOffer'] as Map)
+        : const <String, dynamic>{};
+    final candidates = data['candidates'] is List
+        ? (data['candidates'] as List)
+              .whereType<Map>()
+              .map((item) => Map<String, dynamic>.from(item))
+              .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final status = (data['assignmentStatus'] ?? order['assignmentStatus'] ?? '')
+        .toString()
+        .trim();
+    final partnerName =
+        (data['routedPartnerName'] ??
+                order['assignedTailorName'] ??
+                order['tailorName'] ??
+                '')
+            .toString()
+            .trim();
+    final isOffered = status.toLowerCase() == 'offered';
+    final expiresAt = DateTime.tryParse((offer['expiresAt'] ?? '').toString());
+
+    return Card(
+      color: const Color(0xFFFFF7FA),
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.content_cut_rounded, color: Color(0xFFB0005A)),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Tailor routing',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                if (status.isNotEmpty)
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(_humanizeHelpdeskText(status)),
+                  ),
+              ],
+            ),
+            if (routing == null) ...[
+              const SizedBox(height: 4),
+              const Text(
+                'Partner routing details are not available from the current Helpdesk Functions. Update the Helpdesk Functions and refresh this order to see named candidates and the active offer.',
+              ),
+            ] else ...[
+              const SizedBox(height: 6),
+              Text(
+                partnerName.isEmpty
+                    ? (isOffered
+                          ? 'An offer is active, but the Tailor name could not be resolved.'
+                          : 'No Tailor is currently assigned.')
+                    : '${isOffered ? 'Offer sent to' : 'Assigned to'} $partnerName',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              if (expiresAt != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Offer expires · ${_formatHelpdeskDate(expiresAt.toIso8601String())}',
+                    style: const TextStyle(color: Color(0xFF777286)),
+                  ),
+                ),
+              if (candidates.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'Routing candidates',
+                  style: TextStyle(
+                    color: Color(0xFF7A3158),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final candidate in candidates)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Row(
+                      children: [
+                        Icon(
+                          candidate['status'] == 'offered'
+                              ? Icons.mark_email_read_outlined
+                              : Icons.person_outline_rounded,
+                          size: 18,
+                          color: candidate['status'] == 'offered'
+                              ? const Color(0xFFB0005A)
+                              : const Color(0xFF777286),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            candidate['name']?.toString().trim().isNotEmpty ==
+                                    true
+                                ? candidate['name'].toString()
+                                : 'Partner name unavailable',
+                          ),
+                        ),
+                        Text(
+                          candidate['status'] == 'offered'
+                              ? 'Offer sent'
+                              : 'Candidate ${candidate['position'] ?? ''}',
+                          style: const TextStyle(color: Color(0xFF777286)),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _DetailExpansion extends StatelessWidget {
   const _DetailExpansion({
@@ -1130,6 +2150,18 @@ const _hiddenHelpdeskFields = <String>{
   'customerId',
   'customerAccountId',
   'customerProfileId',
+  'assignedTailorAccountId',
+  'assignedTailorProfileId',
+  'measurementPartnerAccountId',
+  'measurementPartnerProfileId',
+  'measurementPartnerCompletedByAccountId',
+  'measurementPartnerCompletedByProfileId',
+  'inboundPickupPartnerAccountId',
+  'inboundPickupPartnerProfileId',
+  'outboundHandoverPartnerAccountId',
+  'outboundHandoverPartnerProfileId',
+  'deliveryPartnerAccountId',
+  'deliveryPartnerProfileId',
   'deliveryGroupIds',
   'packageIds',
   'createdFromPricingVersionId',
@@ -1167,6 +2199,10 @@ const _helpdeskFieldLabels = <String, String>{
   'pickupPincode': 'Pickup PIN code',
   'estimatedGrandTotal': 'Estimated total',
   'grandTotal': 'Total',
+  'price': 'Stitching estimate',
+  'tailorBasePrice': 'Rate card estimate',
+  'tailorAdditionalAmount': 'Tailor additional charge',
+  'tailorAdditionalRemarks': 'Additional charge reason',
   'advanceAmount': 'Advance paid',
   'balanceAmount': 'Balance due',
   'customerNameSnapshot': 'Customer name',
@@ -2006,6 +3042,305 @@ bool _needsQuickCarePaymentFollowup(Map<String, dynamic> order) {
   final payment = (order['paymentStatus'] ?? '').toString().toLowerCase();
   return const {'paymentpending', 'completed'}.contains(workflow) &&
       !const {'fullypaid', 'paid'}.contains(payment);
+}
+
+class _GarmentCareOperationsTimeline extends StatelessWidget {
+  const _GarmentCareOperationsTimeline({
+    required this.serviceJobs,
+    required this.history,
+    required this.shipments,
+    required this.invoices,
+    required this.custodyEvents,
+  });
+
+  final List<Map<String, dynamic>> serviceJobs;
+  final List<Map<String, dynamic>> history;
+  final List<Map<String, dynamic>> shipments;
+  final List<Map<String, dynamic>> invoices;
+  final List<Map<String, dynamic>> custodyEvents;
+
+  DateTime _date(Object? value) => value is DateTime
+      ? value
+      : DateTime.tryParse(value?.toString() ?? '') ?? DateTime(1970);
+
+  String _formattedDate(Object? value) {
+    final date = _date(value).toLocal();
+    if (date.year == 1970) return 'Time unavailable';
+    final hour = date.hour % 12 == 0 ? 12 : date.hour % 12;
+    return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year} · $hour:${date.minute.toString().padLeft(2, '0')} ${date.hour >= 12 ? 'PM' : 'AM'}';
+  }
+
+  String _humanize(Object? value) => (value ?? 'update')
+      .toString()
+      .replaceAllMapped(
+        RegExp(r'([a-z])([A-Z])'),
+        (match) => '${match[1]} ${match[2]}',
+      )
+      .replaceAll('_', ' ')
+      .split(RegExp(r'\s+'))
+      .where((word) => word.isNotEmpty)
+      .map((word) => '${word[0].toUpperCase()}${word.substring(1)}')
+      .join(' ');
+
+  List<({String title, String subtitle, Object? at})> get _rows {
+    final rows = <({String title, String subtitle, Object? at})>[];
+    for (final job in serviceJobs) {
+      final status = (job['status'] ?? 'unknown').toString();
+      final partner = (job['assignedPartnerName'] ?? '').toString().trim();
+      rows.add((
+        title:
+            '${job['serviceName'] ?? job['serviceId'] ?? 'Care service'} · ${_humanize(status)}',
+        subtitle: [
+          (job['displayName'] ?? job['itemTypeCode'] ?? '').toString(),
+          if (partner.isNotEmpty) 'Partner · $partner',
+          'Current stage',
+        ].where((part) => part.isNotEmpty).join(' · '),
+        at: job['updatedAt'] ?? job['createdAt'],
+      ));
+    }
+    for (final event in history) {
+      final type = (event['type'] ?? '').toString();
+      final from = (event['fromStatus'] ?? '').toString();
+      final to = (event['toStatus'] ?? '').toString();
+      final transition = from.isNotEmpty || to.isNotEmpty
+          ? '${_humanize(from.isEmpty ? 'start' : from)} → ${_humanize(to.isEmpty ? type : to)}'
+          : _humanize(type);
+      final note = (event['note'] ?? '').toString().trim();
+      rows.add((
+        title: '${event['serviceName'] ?? 'Care service'} · $transition',
+        subtitle: [
+          (event['displayName'] ?? '').toString(),
+          if (event['partnerAccountId'] != null) 'Partner action',
+          if (note.isNotEmpty) note,
+        ].where((part) => part.isNotEmpty).join(' · '),
+        at: event['at'] ?? event['createdAt'],
+      ));
+    }
+    for (final shipment in shipments) {
+      rows.add((
+        title:
+            '${_humanize(shipment['shipmentType'])} · ${_humanize(shipment['status'])}',
+        subtitle: [
+          if ((shipment['deliveryPartnerName'] ?? '')
+              .toString()
+              .trim()
+              .isNotEmpty)
+            'Partner · ${shipment['deliveryPartnerName']}',
+          (shipment['pickupSlot'] ?? '').toString(),
+        ].where((part) => part.isNotEmpty).join(' · '),
+        at: shipment['updatedAt'] ?? shipment['createdAt'],
+      ));
+    }
+    for (final invoice in invoices) {
+      rows.add((
+        title: 'Invoice · ${_humanize(invoice['invoiceStatus'])}',
+        subtitle: '₹${(invoice['grandTotal'] ?? 0).toString()}',
+        at: invoice['paidAt'] ?? invoice['createdAt'],
+      ));
+    }
+    for (final event in custodyEvents) {
+      rows.add((
+        title:
+            'Garment custody · ${_humanize(event['eventType'] ?? event['type'])}',
+        subtitle: [
+          (event['fromLocationLabel'] ?? event['fromPartnerName'] ?? '')
+              .toString(),
+          (event['toLocationLabel'] ?? event['toPartnerName'] ?? '').toString(),
+        ].where((part) => part.isNotEmpty).join(' → '),
+        at: event['occurredAt'] ?? event['at'] ?? event['createdAt'],
+      ));
+    }
+    rows.sort((a, b) => _date(b.at).compareTo(_date(a.at)));
+    return rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = _rows;
+    return Card(
+      color: Colors.white,
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ExpansionTile(
+        initiallyExpanded: true,
+        leading: const Icon(Icons.route_rounded, color: Color(0xFFB70D5C)),
+        title: const Text(
+          'Garment Care progress',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text('${rows.length} stages and handoffs recorded'),
+        children: rows.isEmpty
+            ? const [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: Text('No care stages have been recorded yet.'),
+                ),
+              ]
+            : [
+                for (final row in rows)
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(
+                      Icons.circle,
+                      size: 10,
+                      color: Color(0xFFB70D5C),
+                    ),
+                    title: Text(row.title),
+                    subtitle: Text(
+                      [
+                        _formattedDate(row.at),
+                        row.subtitle,
+                      ].where((part) => part.isNotEmpty).join(' · '),
+                    ),
+                  ),
+              ],
+      ),
+    );
+  }
+}
+
+class _CoreOrderHistorySection extends StatelessWidget {
+  const _CoreOrderHistorySection({required this.events});
+
+  final List<Map<String, dynamic>> events;
+
+  String _title(Map<String, dynamic> event) {
+    final type = (event['type'] ?? '').toString();
+    const labels = <String, String>{
+      'tailor_offer_sent': 'Order offered to Tailor',
+      'tailor_accepted_customer_decision_opened':
+          'Tailor accepted · waiting for Customer',
+      'tailor_offer_declined': 'Tailor declined the offer',
+      'tailor_offer_timed_out': 'Tailor offer expired',
+      'customer_declined_before_finalization': 'Customer declined the offer',
+      'customer_advance_paid_order_finalized': 'Advance paid · order confirmed',
+      'customer_balance_paid': 'Balance payment received',
+      'inbound_pickup_assigned': 'Garment pickup assigned',
+      'inbound_pickup_collected_from_customer':
+          'Garment collected from Customer',
+      'inbound_pickup_received_at_tailor': 'Garment received by Tailor',
+      'inbound_pickup_declined': 'Pickup assignment declined',
+      'tailor_measurement_plan_saved': 'Measurement plan shared',
+      'measurement_partner_assignment_accepted':
+          'Measurement Partner accepted assignment',
+      'measurement_partner_appointment_scheduled':
+          'Measurement appointment scheduled',
+      'measurement_partner_measurements_submitted': 'Measurements submitted',
+      'order_ready_for_stitching': 'Order ready for stitching',
+      'tailor_order_status_updated': 'Order stage updated',
+      'outbound_handover_assigned': 'Return delivery assigned',
+      'outbound_handover_started': 'Return delivery started',
+      'outbound_handover_confirmed_by_tailor':
+          'Tailor handed garment to delivery Partner',
+      'outbound_handover_declined': 'Return delivery assignment declined',
+      'order_delivered_and_closed': 'Order delivered and closed',
+      'customer_cancelled_order': 'Customer cancelled the order',
+      'customer_decision_window_expired': 'Customer decision window expired',
+    };
+    final known = labels[type];
+    if (known != null) return known;
+    final words = type.replaceAll('_', ' ').trim().split(RegExp(r'\s+'));
+    return words
+        .where((word) => word.isNotEmpty)
+        .map((word) => '${word[0].toUpperCase()}${word.substring(1)}')
+        .join(' ');
+  }
+
+  String _time(Object? value) {
+    final parsed = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
+    if (parsed == null) return 'Time unavailable';
+    final date =
+        '${parsed.day.toString().padLeft(2, '0')}/'
+        '${parsed.month.toString().padLeft(2, '0')}/${parsed.year}';
+    final hour = parsed.hour % 12 == 0 ? 12 : parsed.hour % 12;
+    final minute = parsed.minute.toString().padLeft(2, '0');
+    return '$date · $hour:$minute ${parsed.hour >= 12 ? 'PM' : 'AM'}';
+  }
+
+  String _actor(Object? value) => switch ((value ?? '').toString()) {
+    'customer' => 'Customer',
+    'tailor' => 'Tailor',
+    'measurementPartner' => 'Measurement Partner',
+    'deliveryPartner' => 'Delivery Partner',
+    'admin' || 'helpdesk' => 'Admin / Helpdesk',
+    'system' => 'System',
+    _ => 'SuiSakhi',
+  };
+
+  String _details(Map<String, dynamic> event) {
+    final details = event['details'] is Map
+        ? Map<String, dynamic>.from(event['details'] as Map)
+        : event;
+    final parts = <String>[];
+    final from = (details['fromStatus'] ?? '').toString();
+    final to = (details['toStatus'] ?? '').toString();
+    if (from.isNotEmpty || to.isNotEmpty) {
+      parts.add('${from.isEmpty ? '—' : from} → ${to.isEmpty ? '—' : to}');
+    }
+    final partnerType = (details['partnerType'] ?? '').toString();
+    if (partnerType.isNotEmpty) {
+      parts.add(switch (partnerType) {
+        'measurementPartner' => 'Measurement Partner',
+        'deliveryPartner' => 'Delivery Partner',
+        _ => 'Tailor',
+      });
+    }
+    final reason = (details['reason'] ?? details['note'] ?? '')
+        .toString()
+        .trim();
+    if (reason.isNotEmpty) parts.add(reason);
+    final amount = details['amount'];
+    if (amount is num && amount > 0) parts.add('₹${amount.toStringAsFixed(0)}');
+    final extra = details['tailorAdditionalAmount'];
+    if (extra is num && extra > 0) {
+      parts.add('Additional charge · ₹${extra.toStringAsFixed(0)}');
+    }
+    final extraRemarks = (details['tailorAdditionalRemarks'] ?? '')
+        .toString()
+        .trim();
+    if (extraRemarks.isNotEmpty) parts.add(extraRemarks);
+    final method = (details['method'] ?? '').toString().replaceAll('_', ' ');
+    if (method.isNotEmpty) parts.add(method);
+    return parts.join(' · ');
+  }
+
+  @override
+  Widget build(BuildContext context) => Card(
+    color: Colors.white,
+    margin: const EdgeInsets.only(bottom: 8),
+    child: ExpansionTile(
+      initiallyExpanded: true,
+      title: const Text(
+        'Order history',
+        style: TextStyle(fontWeight: FontWeight.w700),
+      ),
+      subtitle: Text('${events.length} recorded order steps'),
+      children: events.isEmpty
+          ? const [
+              Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Text('No order history has been recorded yet.'),
+              ),
+            ]
+          : [
+              for (final event in events)
+                ListTile(
+                  dense: true,
+                  leading: const Icon(
+                    Icons.history_rounded,
+                    color: Color(0xFFB70D5C),
+                  ),
+                  title: Text(_title(event)),
+                  subtitle: Text(
+                    [
+                      _actor(event['actor']),
+                      _time(event['occurredAt'] ?? event['createdAt']),
+                      _details(event),
+                    ].where((part) => part.isNotEmpty).join(' · '),
+                  ),
+                ),
+            ],
+    ),
+  );
 }
 
 class _QuickCareHistorySection extends StatelessWidget {

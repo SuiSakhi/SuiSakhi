@@ -9,10 +9,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:record/record.dart';
 import '../../core/app_state.dart';
+import '../../core/metadata/stitching_catalog_metadata.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/metadata/india_address_metadata.dart';
-import '../../core/metadata/garment_care_catalog_metadata.dart';
 import '../../core/measurement_unit.dart';
 import '../../models/design_template.dart';
 import '../../models/catalogue_design.dart';
@@ -28,6 +28,7 @@ import '../../models/fabric_estimate.dart';
 import '../../services/fabric_estimation_service.dart';
 import '../../models/price_estimate.dart';
 import '../../services/price_estimation_service.dart';
+import '../../services/stitching_pricing_service.dart';
 import '../../services/dress_customization_estimation_service.dart';
 import '../../models/measurement.dart';
 import '../../models/prd_catalog.dart';
@@ -178,6 +179,9 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
   _SavedWishlistFabricSelection? _selectedWishlistFabricSelection;
   bool _selectedDesignFromWishlist = false;
   PriceEstimate? _priceEstimate;
+  Map<String, dynamic> _stitchingPricingPolicy =
+      StitchingPricingService.defaultPolicy();
+  bool _loadingStitchingPricing = true;
 
   /// null | 'fit' | 'fabric' | 'polish'
   String? _smartAssistBusy;
@@ -197,20 +201,14 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
     'Sleeve Length': TextEditingController(text: '0'),
   };
 
-  static const List<String> _dressTypes = [
-    'Kurti',
-    'Kurta Set',
-    'Salwar Suit',
-    'Anarkali Suit',
-    'Lehenga Choli',
-    'Gown',
-    'Blouse',
-    'Top / Tunic',
-    'Shirt',
-    'Palazzo / Pant',
-    'Skirt',
-    'Other',
-  ];
+  List<String> get _dressTypes {
+    final configured = StitchingPricingService.canonicalRates(
+      AppState.instance.rates,
+    ).map((rate) => rate.dressType).toList();
+    if (configured.isEmpty) return StitchingCatalogMetadata.dressTypes;
+    if (!configured.contains('Other')) configured.add('Other');
+    return configured;
+  }
 
   String _selectedFit = 'Regular';
   final _fitOptions = ['Slim', 'Regular', 'Loose'];
@@ -304,8 +302,7 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
   /// Avoid re-hydrating on unrelated [AppState] notifications.
   String? _measurementHydrationSignature;
 
-  static const List<String> _fabricOptions =
-      GarmentCareCatalogMetadata.materialTypes;
+  static final List<String> _fabricOptions = StitchingCatalogMetadata.fabrics;
   String _colorHexRgb(Color color) {
     int channel(double value) {
       return (value * 255.0).round().clamp(0, 255);
@@ -982,7 +979,9 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
       final measurements = _measurementsInCmForOrders();
 
       final designSource = _selectedTemplate != null
-          ? (_selectedTemplate!.catalogueVersionId == null
+          ? (_selectedTemplate!.isCustomerUpload
+                ? 'customer_upload'
+                : _selectedTemplate!.catalogueVersionId == null
                 ? 'design_template'
                 : 'catalogue_design')
           : 'manual_design_details';
@@ -1101,6 +1100,7 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadStitchingPricing());
 
     _showOrderForm = !widget.startInBrowseMode;
     _occasionId = widget.initialOccasionId ?? OccasionCategory.dailyWear.name;
@@ -1845,20 +1845,49 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
   }
 
   double _defaultPriceFromRates() {
-    for (final r in AppState.instance.rates) {
-      if (r.dressType == _selectedDressType) return r.basePrice;
-    }
-    return 350;
+    return StitchingPricingService.rateForDressType(
+          dressType: _selectedDressType,
+          rates: AppState.instance.rates,
+        )?.basePrice ??
+        0;
   }
 
   double _customerPriceFromRates() {
-    for (final r in AppState.instance.rates) {
-      if (r.dressType == _selectedDressType) {
-        return r.customerPrice ?? r.basePrice;
-      }
-    }
-    return 350;
+    final rate = StitchingPricingService.rateForDressType(
+      dressType: _selectedDressType,
+      rates: AppState.instance.rates,
+    );
+    if (rate == null) return 0;
+    return StitchingPricingService.customerPriceForSelection(
+      rate: rate,
+      dressType: _selectedDressType,
+      occasion: _occasionId,
+      fabric: _fabricChoice,
+      policy: _stitchingPricingPolicy,
+    );
   }
+
+  Future<void> _loadStitchingPricing() async {
+    await AppState.instance.loadRates();
+    final policy = await StitchingPricingService.loadPolicy();
+    if (!mounted) return;
+    setState(() {
+      final availableDressTypes = _dressTypes;
+      if (!availableDressTypes.contains(_selectedDressType) &&
+          availableDressTypes.isNotEmpty) {
+        _selectedDressType = availableDressTypes.first;
+      }
+      _stitchingPricingPolicy = policy;
+      _loadingStitchingPricing = false;
+    });
+  }
+
+  bool get _hasConfiguredStitchingRate =>
+      !_loadingStitchingPricing && _customerPriceFromRates() > 0;
+
+  String _formatPriceAmount(double amount) => amount == amount.roundToDouble()
+      ? amount.toStringAsFixed(0)
+      : amount.toStringAsFixed(2);
 
   double get _approvedCatalogueDesignCharge {
     final template = _selectedTemplate;
@@ -1937,6 +1966,25 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
 
   Future<void> _placeOrderInApp() async {
     if (_placeOrderLoading || _saveDraftLoading) return;
+
+    if (_loadingStitchingPricing) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Loading the current rate card. Please wait.'),
+        ),
+      );
+      return;
+    }
+    if (!_hasConfiguredStitchingRate) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'A stitching rate for $_selectedDressType is not configured. Please contact SuiSakhi before placing this order.',
+          ),
+        ),
+      );
+      return;
+    }
 
     final addr = _deliveryAddressController.text.trim();
 
@@ -2075,6 +2123,8 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
         customerFabricAssets: customerFabricAssets,
         designSource: _selectedTemplate == null
             ? 'manual_design_details'
+            : _selectedTemplate!.isCustomerUpload
+            ? 'customer_upload'
             : _selectedTemplate!.catalogueVersionId == null
             ? 'design_template'
             : 'catalogue_design',
@@ -2404,6 +2454,13 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
           'After a Tailor accepts your request, you can choose whether to proceed. If you proceed, the $_advancePercent% advance is paid online; the balance is due later per shop policy.',
           style: AppTextStyles.bodySmall.copyWith(color: AppColors.textHint),
         ),
+        if (!_loadingStitchingPricing && !_hasConfiguredStitchingRate) ...[
+          const SizedBox(height: 8),
+          Text(
+            'A rate for $_selectedDressType is not available in the rate card yet. The order cannot be placed until the Admin adds this rate.',
+            style: AppTextStyles.bodySmall.copyWith(color: AppColors.error),
+          ),
+        ],
         const SizedBox(height: 12),
         Container(
           width: double.infinity,
@@ -2427,7 +2484,7 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
                     ),
                     if (designPrice > 0)
                       Text(
-                        'Stitching ₹${sewingPrice.toStringAsFixed(0)} + approved design ₹${designPrice.toStringAsFixed(0)}',
+                        'Stitching ₹${_formatPriceAmount(sewingPrice)} + approved design ₹${_formatPriceAmount(designPrice)}',
                         style: AppTextStyles.bodySmall.copyWith(
                           color: AppColors.textHint,
                           fontSize: 10,
@@ -2437,7 +2494,11 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
                 ),
               ),
               Text(
-                '₹${price.toStringAsFixed(0)}',
+                _loadingStitchingPricing
+                    ? 'Loading rate…'
+                    : _hasConfiguredStitchingRate
+                    ? '₹${_formatPriceAmount(price)}'
+                    : 'Rate unavailable',
                 style: AppTextStyles.headlineMedium.copyWith(
                   color: AppColors.primary,
                   fontWeight: FontWeight.w700,
@@ -2447,23 +2508,24 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            color: AppColors.surfaceVariant,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Text(
-            'Pay $_advancePercent% advance on Tailor acceptance · ₹${adv.toStringAsFixed(0)}  |  Balance ₹${bal.toStringAsFixed(0)}',
-            textAlign: TextAlign.center,
-            style: AppTextStyles.bodySmall.copyWith(
-              color: AppColors.primary,
-              fontWeight: FontWeight.w600,
-              height: 1.3,
+        if (!_loadingStitchingPricing && _hasConfiguredStitchingRate)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceVariant,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(
+              'Pay $_advancePercent% advance on Tailor acceptance · ₹${_formatPriceAmount(adv)}  |  Balance ₹${_formatPriceAmount(bal)}',
+              textAlign: TextAlign.center,
+              style: AppTextStyles.bodySmall.copyWith(
+                color: AppColors.primary,
+                fontWeight: FontWeight.w600,
+                height: 1.3,
+              ),
             ),
           ),
-        ),
       ],
     );
   }
@@ -3042,7 +3104,10 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
               child: SizedBox(
                 height: 52,
                 child: FilledButton(
-                  onPressed: _placeOrderLoading || _saveDraftLoading
+                  onPressed:
+                      _placeOrderLoading ||
+                          _saveDraftLoading ||
+                          !_hasConfiguredStitchingRate
                       ? null
                       : _placeOrderInApp,
                   style: FilledButton.styleFrom(
@@ -3248,7 +3313,7 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
             labelText: 'Occasion',
             prefixIcon: Icon(Icons.category_outlined),
           ),
-          items: OccasionCategory.values
+          items: StitchingCatalogMetadata.occasions
               .map(
                 (o) => DropdownMenuItem<String>(
                   value: o.name,

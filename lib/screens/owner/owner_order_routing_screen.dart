@@ -6,12 +6,15 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
+import '../../core/order_sorting.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../widgets/orders/order_tracking_tag.dart';
 import '../../widgets/orders/pickup_photo_attachment_button.dart';
 
 class OwnerOrderRoutingScreen extends StatefulWidget {
-  const OwnerOrderRoutingScreen({super.key});
+  const OwnerOrderRoutingScreen({super.key, this.initialOrderId});
+
+  final String? initialOrderId;
 
   @override
   State<OwnerOrderRoutingScreen> createState() =>
@@ -23,6 +26,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
   bool _loading = true;
   String _pinFilter = '';
   String _statusFilter = 'All';
+  String _orderIdFilter = '';
   String? _error;
 
   static const _filters = [
@@ -36,6 +40,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
   @override
   void initState() {
     super.initState();
+    _orderIdFilter = widget.initialOrderId?.trim() ?? '';
     _loadOrders();
   }
 
@@ -55,9 +60,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
           .whereType<Map>()
           .map((row) => Map<String, dynamic>.from(row))
           .toList();
-      rows.sort(
-        (a, b) => _number(b['orderDate']).compareTo(_number(a['orderDate'])),
-      );
+      rows.sort(compareOrderMapsNewestFirst);
       if (!mounted) return;
       setState(() {
         _orders = rows;
@@ -99,7 +102,9 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
           .toString()
           .toUpperCase();
       final matchesPin = pin.isEmpty || orderPin.contains(pin);
-      return matchesStatus && matchesPin;
+      final orderId = (order['orderId'] ?? '').toString();
+      final matchesOrder = _orderIdFilter.isEmpty || orderId == _orderIdFilter;
+      return matchesStatus && matchesPin && matchesOrder;
     }).toList();
   }
 
@@ -377,6 +382,14 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
     final groups = _groupByPin(filtered);
     final pins = groups.keys.toList()
       ..sort((a, b) {
+        final aLatest = groups[a]!
+            .map(orderTimestampMillis)
+            .fold<int>(0, (latest, value) => value > latest ? value : latest);
+        final bLatest = groups[b]!
+            .map(orderTimestampMillis)
+            .fold<int>(0, (latest, value) => value > latest ? value : latest);
+        final byLatestOrder = bLatest.compareTo(aLatest);
+        if (byLatestOrder != 0) return byLatestOrder;
         if (a == 'PIN missing') return 1;
         if (b == 'PIN missing') return -1;
         return a.compareTo(b);
@@ -407,9 +420,19 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Review every order by delivery area, adjust Tailor priority, and route one offer at a time.',
+                  _orderIdFilter.isEmpty
+                      ? 'Review every order by delivery area, adjust Tailor priority, and route one offer at a time.'
+                      : 'Showing the selected order only. Review its status and manage Tailor routing below.',
                   style: AppTextStyles.bodyMedium,
                 ),
+                if (_orderIdFilter.isNotEmpty)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => setState(() => _orderIdFilter = ''),
+                      child: const Text('View all routing orders'),
+                    ),
+                  ),
                 const SizedBox(height: 12),
                 TextField(
                   keyboardType: TextInputType.number,
@@ -883,13 +906,16 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
               ),
             if (order['orderStatus'] == 'cancelled' &&
                 _number(order['cancellationFeeAmount']) > 0 &&
-                order['cancellationFeeWaived'] != true)
+                order['cancellationFeeReviewStatus'] != 'reviewed')
               Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
-                  onPressed: () => _waiveCancellationFee(id),
-                  icon: const Icon(Icons.money_off_rounded, size: 18),
-                  label: const Text('Waive fee'),
+                  onPressed: () => _adjustCancellationFee(
+                    id,
+                    _number(order['cancellationFeeAmount']),
+                  ),
+                  icon: const Icon(Icons.price_change_rounded, size: 18),
+                  label: const Text('Review / adjust fee'),
                 ),
               ),
             if (order['orderStatus'] == 'delivered' &&
@@ -908,17 +934,95 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
     );
   }
 
-  Future<void> _waiveCancellationFee(String orderId) async {
+  Future<void> _adjustCancellationFee(String orderId, double currentFee) async {
+    final feeController = TextEditingController(
+      text: currentFee.toStringAsFixed(2),
+    );
+    final reasonController = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Review cancellation fee'),
+        content: Form(
+          key: formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Set the approved fee. Enter 0 to waive it. The amount cannot exceed what the customer has paid.',
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: feeController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Approved cancellation fee (₹)',
+                ),
+                validator: (value) {
+                  final amount = double.tryParse((value ?? '').trim());
+                  return amount == null || amount < 0
+                      ? 'Enter zero or a positive amount.'
+                      : null;
+                },
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: reasonController,
+                maxLength: 500,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Review reason (required)',
+                  alignLabelWithHint: true,
+                ),
+                validator: (value) => (value ?? '').trim().length < 5
+                    ? 'Enter at least 5 characters.'
+                    : null,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (!formKey.currentState!.validate()) return;
+              Navigator.pop(dialogContext, <String, dynamic>{
+                'amount': double.parse(feeController.text.trim()),
+                'reason': reasonController.text.trim(),
+              });
+            },
+            child: const Text('Save review'),
+          ),
+        ],
+      ),
+    );
+    feeController.dispose();
+    reasonController.dispose();
+    if (result == null) return;
+
     try {
-      await OrderLifecycleService.waiveCancellationFee(orderId);
+      final amount = result['amount'] as double;
+      await OrderLifecycleService.adjustCancellationFee(
+        orderId: orderId,
+        adjustedFeeAmount: amount,
+        reason: result['reason'] as String,
+      );
       _showMessage(
-        'Fee waived. Refund due has been updated for Admin follow-up.',
+        amount == 0
+            ? 'Fee waived. Refund is pending payment review.'
+            : 'Cancellation fee review saved. Refund status is updated.',
       );
       await _loadOrders();
     } on FirebaseFunctionsException catch (error) {
-      _showMessage(error.message ?? 'Could not waive this fee.');
+      _showMessage(error.message ?? 'Could not update this fee.');
     } catch (_) {
-      _showMessage('Could not waive this fee. Please retry.');
+      _showMessage('Could not update this fee. Please retry.');
     }
   }
 
@@ -1907,7 +2011,7 @@ Future<void> _showOrderDetailsSheet(
                     0)
                   _profileInfo(
                     'Measurement appointment',
-                    _formatDateTime(_date(order['measurementAppointmentAt'])),
+                    _measurementAppointmentLabel(order),
                   ),
                 _profileInfo(
                   'Video appointment link',
@@ -1998,6 +2102,16 @@ Future<void> _showOrderDetailsSheet(
                   'Return handover status',
                   order['outboundHandoverStatus']?.toString() ?? '',
                 ),
+                if (_date(
+                      order['outboundHandoverHandedOverAt'],
+                    ).millisecondsSinceEpoch >
+                    0)
+                  _profileInfo(
+                    'Tailor handed garment to delivery Partner',
+                    _formatDateTime(
+                      _date(order['outboundHandoverHandedOverAt']),
+                    ),
+                  ),
                 if (order['outboundHandoverPartner'] is Map) ...[
                   _profileSectionTitle('Return handover Partner'),
                   _profileInfo(
@@ -2166,6 +2280,18 @@ String _formatDateTime(DateTime value) => value.millisecondsSinceEpoch == 0
     ? 'time unavailable'
     : '${value.toLocal().day} ${_month(value.toLocal().month)} · ${_clockTime(value.toLocal())}';
 
+String _measurementAppointmentLabel(Map<String, dynamic> order) {
+  final appointment = _date(order['measurementAppointmentAt']);
+  final window = order['measurementAppointmentWindow']?.toString();
+  if (window == 'morning_9_1') {
+    return '${_formatDate(appointment)} · 9:00 AM–1:00 PM';
+  }
+  if (window == 'evening_4_7') {
+    return '${_formatDate(appointment)} · 4:00 PM–7:00 PM';
+  }
+  return _formatDateTime(appointment);
+}
+
 String _clockTime(DateTime value) {
   final hour = value.hour % 12 == 0 ? 12 : value.hour % 12;
   return '$hour:${value.minute.toString().padLeft(2, '0')} ${value.hour < 12 ? 'AM' : 'PM'}';
@@ -2243,6 +2369,8 @@ String? _historyLabel(String value) => switch (value) {
   'customer_balance_paid' => 'Balance paid',
   'tailor_order_status_updated' => 'Tailor progress updated',
   'delivery_partner_accepted_order' => 'Delivery accepted',
+  'outbound_handover_confirmed_by_tailor' =>
+    'Tailor handed garment to delivery Partner',
   'order_delivered_and_closed' => 'Delivered · closed',
   'customer_cancelled_order' => 'Customer cancelled',
   'customer_declined_before_finalization' => 'Customer declined',

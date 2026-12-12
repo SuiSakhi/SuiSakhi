@@ -1,0 +1,30 @@
+{
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.4.0"
+  },
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:security": "node --test security.rules.test.mjs",
+    "test:tailoring-emulator": "node --test tailoring.emulator.test.mjs",
+    "test:quick-care-emulator": "node --test quickcare.emulator.test.mjs",
+    "test:garment-care-emulator": "node --test garmentcare.emulator.test.mjs",
+    "test:fashion-store-emulator": "node --test fashionstore.emulator.test.mjs",
+    "smoke": "node run.mjs smoke",
+    "security": "node run.mjs security",
+    "tailoring": "node run.mjs tailoring",
+    "garment-care": "node run.mjs garment-care",
+    "quick-care": "node run.mjs quick-care",
+    "fashion": "node run.mjs fashion",
+    "design": "node run.mjs design",
+    "helpdesk": "node run.mjs helpdesk",
+    "payment": "node run.mjs payment",
+    "partner": "node run.mjs partner",
+    "invoice": "node run.mjs invoice",
+    "notification": "node run.mjs notification",
+    "ui": "node run.mjs ui",
+    "launch": "node run.mjs launch",
+    "full": "node run.mjs full"
+  }
+}

@@ -1,5 +1,7 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
+const {getDefaultStorageBucket} = require("./storage_bucket");
+const careSchedule = require("./garment_care_schedule");
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
@@ -949,37 +951,13 @@ function parseClock(value) {
   const [hour, minute] = value.split(":").map(Number);
   return hour * 60 + minute;
 }
-function partnerCoversPickupWindow(profile, slot) {
+function partnerCoversPickupWindow(profile, slot, preferredPickupAt) {
   const settings = garmentCareOperational(profile);
-  const open = parseClock(settings.openAt);
-  const close = parseClock(settings.closeAt);
-  if (open === null || close === null) return true;
-  const range = slot === "9:00 AM–1:00 PM" ? [540, 780]
-    : slot === "4:00 PM–8:00 PM" ? [960, 1200] : null;
-  return !!range && open <= range[0] && close >= range[1];
+  return careSchedule.coversPickupWindow(settings, slot, preferredPickupAt);
 }
 
 function isGarmentCareWithinWorkingHours(profile, now = new Date()) {
-  if (!isGarmentCareAvailable(profile)) return false;
-  const settings = garmentCareOperational(profile);
-  const open = parseClock(settings.openAt || "09:00");
-  const close = parseClock(settings.closeAt || "20:00");
-  if (open === null || close === null || close <= open) return false;
-  const timeZone = text(settings.timezone, 80) || "Asia/Kolkata";
-  try {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone,
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    }).formatToParts(now);
-    const hour = Number(parts.find((part) => part.type === "hour")?.value);
-    const minute = Number(parts.find((part) => part.type === "minute")?.value);
-    const current = hour * 60 + minute;
-    return current >= open && current < close;
-  } catch (_) {
-    return false;
-  }
+  return careSchedule.isWithinWorkingHours(garmentCareOperational(profile), now);
 }
 
 function isPickupWindowPending(shipment, now = new Date()) {
@@ -1065,7 +1043,7 @@ async function autoAssignGarmentCarePickup(shipmentRef, partner, now) {
     if (!isApprovedGarmentCarePartner(profileData) ||
         !isGarmentCareWithinWorkingHours(profileData, now) ||
         !hasCareCapability(profileData, "garmentCare.pickupDelivery") ||
-        !partnerCoversPickupWindow(profileData, shipment.get("pickupSlot")) ||
+        !partnerCoversPickupWindow(profileData, shipment.get("pickupSlot"), shipment.get("preferredPickupAt")) ||
         !isPickupWindowPending(shipment.data(), now)) return false;
     tx.update(shipmentRef, {
       status: "assigned",
@@ -1290,22 +1268,52 @@ async function reconcileCompletedGarmentCareInvoices() {
   return reconciled;
 }
 
-async function runAutomaticGarmentCareRouting() {
-  const invoiceReconciliations = await reconcileCompletedGarmentCareInvoices();
+async function runAutomaticGarmentCareRouting({
+  pickupShipmentIds = null,
+  serviceJobIds = null,
+  skipInvoiceReconciliation = false,
+} = {}) {
+  const invoiceReconciliations = skipInvoiceReconciliation
+    ? 0 : await reconcileCompletedGarmentCareInvoices();
   const now = new Date();
   const partners = await automaticGarmentCarePartners(now);
   if (!partners.length) return { pickupAssignments: 0, serviceOffers: 0, invoiceReconciliations };
   let pickupAssignments = 0;
   let serviceOffers = 0;
-  const pickups = await db.collection("garment_care_shipments")
-    .where("shipmentType", "==", "customer_pickup")
-    .where("status", "==", "queued")
-    .limit(100)
-    .get();
-  for (const shipment of pickups.docs) {
+  const scopedPickupIds = Array.isArray(pickupShipmentIds)
+    ? [...new Set(pickupShipmentIds.map((id) => text(id, 128)).filter(Boolean))]
+    : null;
+  const scopedJobIds = Array.isArray(serviceJobIds)
+    ? [...new Set(serviceJobIds.map((id) => text(id, 128)).filter(Boolean))]
+    : null;
+  const [pickups, jobs] = await Promise.all([
+    scopedPickupIds === null
+      ? db.collection("garment_care_shipments")
+        .where("shipmentType", "==", "customer_pickup")
+        .where("status", "==", "queued")
+        .limit(100)
+        .get()
+        .then((snapshot) => snapshot.docs)
+      : Promise.all(scopedPickupIds.map((id) =>
+        db.collection("garment_care_shipments").doc(id).get()))
+        .then((docs) => docs.filter((shipment) => shipment.exists &&
+          shipment.get("shipmentType") === "customer_pickup" && shipment.get("status") === "queued")),
+    scopedJobIds === null
+      ? db.collection("garment_care_service_jobs")
+        .where("status", "in", ["queued", "rejected"])
+        .where("dispatchEligible", "==", true)
+        .limit(100)
+        .get()
+        .then((snapshot) => snapshot.docs)
+      : Promise.all(scopedJobIds.map((id) =>
+        db.collection("garment_care_service_jobs").doc(id).get()))
+        .then((docs) => docs.filter((job) => job.exists &&
+          ["queued", "rejected"].includes(job.get("status")) && job.get("dispatchEligible") === true)),
+  ]);
+  for (const shipment of pickups) {
     for (const partner of partners) {
       if (!hasCareCapability(partner.profile, "garmentCare.pickupDelivery") ||
-          !partnerCoversPickupWindow(partner.profile, shipment.get("pickupSlot")) ||
+          !partnerCoversPickupWindow(partner.profile, shipment.get("pickupSlot"), shipment.get("preferredPickupAt")) ||
           !isPickupWindowPending(shipment.data(), now)) continue;
       if (await autoAssignGarmentCarePickup(shipment.ref, partner, now)) {
         pickupAssignments += 1;
@@ -1313,12 +1321,7 @@ async function runAutomaticGarmentCareRouting() {
       }
     }
   }
-  const jobs = await db.collection("garment_care_service_jobs")
-    .where("status", "in", ["queued", "rejected"])
-    .where("dispatchEligible", "==", true)
-    .limit(100)
-    .get();
-  for (const job of jobs.docs) {
+  for (const job of jobs) {
     for (const partner of partners) {
       if (!hasCareServiceCapability(partner.profile, job.get("serviceId"))) continue;
       if (await autoOfferGarmentCareJob(job.ref, partner, now)) {
@@ -1978,9 +1981,34 @@ exports.getCustomerGarmentCarePricing = functions.https.onCall(async (_data, con
 // priced service sub-order (delivery group) for every selected service group.
 // Jobs stay linked to the same physical Garment DNA across sequential steps.
 exports.createGarmentCareOrder = functions.https.onCall(async (data, context) => {
+  const checkoutStartedAt = Date.now();
   const accountId = text(data && data.customerAccountId, 128);
   const profileId = text(data && data.customerProfileId, 128);
   const auth = await requireCustomer(context, accountId, profileId);
+  const checkoutRequestId = text(data && data.checkoutRequestId, 128);
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(checkoutRequestId)) {
+    fail("invalid-argument", "Update SuiSakhi to the latest version before placing this care order.");
+  }
+  const requestedCheckoutRef = db.collection("garment_care_checkouts").doc(checkoutRequestId);
+  const priorCheckoutResult = (snapshot) => {
+    const existing = snapshot.data() || {};
+    if (existing.customerUid !== auth.uid ||
+        existing.customerAccountId !== accountId ||
+        existing.customerProfileId !== profileId) {
+      fail("permission-denied", "This cart request belongs to a different Customer profile.");
+    }
+    return {
+      checkoutId: snapshot.id,
+      cartCheckoutId: snapshot.id,
+      orderIds: Array.isArray(existing.orderIds) ? existing.orderIds : [],
+      orders: Array.isArray(existing.orders) ? existing.orders : [],
+      alreadyCreated: true,
+    };
+  };
+  if (requestedCheckoutRef) {
+    const previous = await requestedCheckoutRef.get();
+    if (previous.exists) return priorCheckoutResult(previous);
+  }
   const pickupAddressId = text(data && data.pickupAddressId, 128);
   if (!pickupAddressId) fail("invalid-argument", "Choose a saved pickup address.");
   const addressSnap = await db.collection("accounts").doc(accountId)
@@ -2085,7 +2113,7 @@ exports.createGarmentCareOrder = functions.https.onCall(async (data, context) =>
   });
   for (const audioPath of new Set(normalizedLines.map((line) => line.careAudioStoragePath).filter(Boolean))) {
     try {
-      const [metadata] = await admin.storage().bucket().file(audioPath).getMetadata();
+      const [metadata] = await getDefaultStorageBucket().file(audioPath).getMetadata();
       const custom = metadata.metadata || {};
       if (custom.customerUid !== auth.uid ||
           !["audio/mp4", "audio/aac", "audio/mpeg", "audio/wav"].includes(metadata.contentType) ||
@@ -2150,7 +2178,7 @@ exports.createGarmentCareOrder = functions.https.onCall(async (data, context) =>
   [...groups.values()].forEach((group, index) => {
     group.orderNumber = makeGarmentCareOrderNumber(pickupAddressSnapshot.pincode, orderSequences[index]);
   });
-  const checkoutRef = db.collection("garment_care_checkouts").doc();
+  const checkoutRef = requestedCheckoutRef || db.collection("garment_care_checkouts").doc();
   const checkoutId = checkoutRef.id;
   const physicalGarments = [];
   for (const line of normalizedLines) {
@@ -2518,12 +2546,38 @@ exports.createGarmentCareOrder = functions.https.onCall(async (data, context) =>
     .collection("profiles").doc(profileId)
     .collection("garment_care_cart_drafts").doc("current");
   batch.delete(cartDraftRef);
-  await batch.commit();
+  const batchWriteStartedAt = Date.now();
   try {
-    await runAutomaticGarmentCareRouting();
+    await batch.commit();
+  } catch (error) {
+    // Concurrent retries with the same stable cart key race at the atomic
+    // checkout create. Only one batch can commit; return its result to the
+    // losing caller instead of creating or reporting a duplicate order.
+    if (requestedCheckoutRef) {
+      const committedCheckout = await requestedCheckoutRef.get();
+      if (committedCheckout.exists) return priorCheckoutResult(committedCheckout);
+    }
+    throw error;
+  }
+  const checkoutPersistedAt = Date.now();
+  try {
+    await runAutomaticGarmentCareRouting({
+      pickupShipmentIds: shipmentIds,
+      serviceJobIds: createdJobs,
+      skipInvoiceReconciliation: true,
+    });
   } catch (error) {
     console.error("Automatic Garment Care routing after order creation failed", error);
   }
+  const checkoutFinishedAt = Date.now();
+  console.info("Garment Care checkout timing", {
+    preparationMs: batchWriteStartedAt - checkoutStartedAt,
+    firestoreCommitMs: checkoutPersistedAt - batchWriteStartedAt,
+    automaticRoutingMs: checkoutFinishedAt - checkoutPersistedAt,
+    totalMs: checkoutFinishedAt - checkoutStartedAt,
+    orderCount: orderIds.length,
+    serviceCount: createdJobs.length,
+  });
   return {
     checkoutId,
     cartCheckoutId: checkoutId,
@@ -2580,15 +2634,21 @@ exports.updateGarmentCarePartnerPreferences = functions.https.onCall(async (data
   const available = data && data.availableForOrders;
   const openAt = text(data && data.openAt, 5);
   const closeAt = text(data && data.closeAt, 5);
+  const rawWorkingDays = Array.isArray(data && data.workingDays)
+    ? data.workingDays.map((day) => text(day, 16).toLowerCase())
+    : [];
+  const workingDays = careSchedule.normalizeWorkingDays(rawWorkingDays);
   if (typeof available !== "boolean" || parseClock(openAt) === null || parseClock(closeAt) === null ||
-      parseClock(closeAt) <= parseClock(openAt)) {
-    fail("invalid-argument", "Choose availability and valid opening/closing times.");
+      parseClock(closeAt) <= parseClock(openAt) || !rawWorkingDays.length ||
+      workingDays.length !== rawWorkingDays.length) {
+    fail("invalid-argument", "Choose availability, at least one working day, and valid opening/closing times.");
   }
   const { profileRef } = await requirePartner(context, accountId, profileId);
   await profileRef.update({
     "partnerData.extensions.garmentCare.operational.availableForOrders": available,
     "partnerData.extensions.garmentCare.operational.openAt": openAt,
     "partnerData.extensions.garmentCare.operational.closeAt": closeAt,
+    "partnerData.extensions.garmentCare.operational.workingDays": workingDays,
     "partnerData.extensions.garmentCare.operational.timezone": "Asia/Kolkata",
     "partnerData.extensions.garmentCare.operational.updatedAt": SERVER_TIMESTAMP(),
   });
@@ -2597,7 +2657,7 @@ exports.updateGarmentCarePartnerPreferences = functions.https.onCall(async (data
   } catch (error) {
     console.error("Automatic Garment Care routing after Partner availability update failed", error);
   }
-  return { availableForOrders: available, openAt, closeAt };
+  return { availableForOrders: available, openAt, closeAt, workingDays };
 });
 
 exports.updateGarmentCareDeliveryPartnerAvailability = functions.https.onCall(async (data, context) => {
@@ -2811,6 +2871,8 @@ exports.assignGarmentCareReturnPartner = functions.https.onCall(async (data, con
     }
     tx.update(shipmentRef, {
       deliveryMode: "other_partner",
+      customerName: text((order.get("pickupAddressSnapshot") || {}).name, 120),
+      customerContactPhone: text((order.get("pickupAddressSnapshot") || {}).mobileNumber || order.get("customerPhone"), 32),
       deliveryPartnerAccountId: targetAccountId,
       deliveryPartnerProfileId: targetProfileId,
       deliveryPartnerName: garmentCarePartnerName(targetProfile),
@@ -2932,7 +2994,8 @@ exports.assignGarmentCarePickup = functions.https.onCall(async (data, context) =
   const accountId = text(data && data.partnerAccountId, 128);
   const profileId = text(data && data.partnerProfileId, 128);
   if (!shipmentId || !accountId || !profileId) fail("invalid-argument", "Pickup shipment and Partner are required.");
-  const profile = await db.collection("accounts").doc(accountId).collection("profiles").doc(profileId).get();
+  const profileRef = db.collection("accounts").doc(accountId).collection("profiles").doc(profileId);
+  const profile = await profileRef.get();
   if (!profile.exists || profile.get("role") !== "partner" ||
       profile.get("partnerType") !== "garmentCare" || profile.get("status") !== "active" ||
       profile.get("operationalStatus") !== "active" || profile.get("activationStatus") !== "active" ||
@@ -2947,19 +3010,38 @@ exports.assignGarmentCarePickup = functions.https.onCall(async (data, context) =
     }
   const ref = db.collection("garment_care_shipments").doc(shipmentId);
   await db.runTransaction(async (tx) => {
-    const shipment = await tx.get(ref);
+    const [shipment, currentProfile] = await Promise.all([
+      tx.get(ref),
+      tx.get(profileRef),
+    ]);
     if (!shipment.exists || shipment.get("shipmentType") !== "customer_pickup" || shipment.get("status") !== "queued") {
       fail("failed-precondition", "This pickup is no longer awaiting assignment.");
     }
-    if (!partnerCoversPickupWindow(profile.data(), shipment.get("pickupSlot"))) {
+    const currentProfileData = currentProfile.exists ? currentProfile.data() || {} : {};
+    if (!currentProfile.exists || currentProfile.get("role") !== "partner" ||
+        currentProfile.get("partnerType") !== "garmentCare" ||
+        currentProfile.get("status") !== "active" ||
+        currentProfile.get("operationalStatus") !== "active" ||
+        currentProfile.get("activationStatus") !== "active" ||
+        currentProfile.get("approvalStatus") !== "approved" ||
+        currentProfile.get("kycStatus") !== "verified") {
+      fail("failed-precondition", "Select an active, approved and verified Garment Care Partner.");
+    }
+    if (!isGarmentCareAvailable(currentProfileData)) {
+      fail("failed-precondition", "This Partner is not currently available for new Garment Care orders.");
+    }
+    if (!declaredCareCapabilities(currentProfileData).includes("garmentCare.pickupDelivery")) {
+      fail("failed-precondition", "This Partner has not declared Pickup & Delivery capability.");
+    }
+    if (!partnerCoversPickupWindow(currentProfileData, shipment.get("pickupSlot"), shipment.get("preferredPickupAt"))) {
       fail("failed-precondition", "This Partner's business hours do not cover the selected pickup window.");
     }
     tx.update(ref, {
       status: "assigned",
       toPartnerAccountId: accountId,
       toPartnerProfileId: profileId,
-      assignedPartnerName: garmentCarePartnerName(profile.data()),
-      assignedPartnerContactPhone: garmentCarePartnerContactPhone(profile.data()),
+      assignedPartnerName: garmentCarePartnerName(currentProfileData),
+      assignedPartnerContactPhone: garmentCarePartnerContactPhone(currentProfileData),
       assignedAt: SERVER_TIMESTAMP(),
       updatedAt: SERVER_TIMESTAMP(),
     });
@@ -2986,7 +3068,8 @@ exports.getGarmentCarePickupPartnerDetails = functions.https.onCall(async (data,
   const orderId = text(shipment.get("orderId"), 128);
   const order = orderId ? await db.collection("garment_care_orders").doc(orderId).get() : null;
   if (!order || !order.exists) fail("not-found", "Garment Care order was not found.");
-  if (order.get("customerUid") !== auth.uid) await requireAdmin(context);
+  const isCustomer = order.get("customerUid") === auth.uid;
+  if (!isCustomer) await requireAdmin(context);
 
   const accountId = text(shipment.get("toPartnerAccountId"), 128);
   const profileId = text(shipment.get("toPartnerProfileId"), 128);
@@ -3003,6 +3086,13 @@ exports.getGarmentCarePickupPartnerDetails = functions.https.onCall(async (data,
   }
   const profileData = profile.data() || {};
   const partnerAccountData = partnerAccount.data() || {};
+  if (isCustomer) {
+    return {
+      name: "SuiSakhi Garment Care Partner",
+      contactPhone: "",
+      additionalContactPhones: [],
+    };
+  }
   const contactPhone = text(
     garmentCarePartnerContactPhone(profileData,
       shipment.get("assignedPartnerContactPhone") || partnerAccountData.mobileE164 || partnerAccountData.phoneNumber),
@@ -3118,12 +3208,18 @@ exports.getGarmentCarePartnerServiceJobDetails = functions.https.onCall(async (d
   if (careAudioStoragePath &&
       careAudioStoragePath.startsWith(`order_instruction_media/${customerUid}/drafts/care_`)) {
     try {
-      const [url] = await admin.storage().bucket().file(careAudioStoragePath).getSignedUrl({
+      const [url] = await getDefaultStorageBucket().file(careAudioStoragePath).getSignedUrl({
         action: "read",
-        expires: Date.now() + 15 * 60 * 1000,
+        expires: new Date(Date.now() + 15 * 60 * 1000),
+        version: "v4",
       });
       instructionAudioUrl = url;
-    } catch (_) {
+    } catch (error) {
+      functions.logger.warn("Could not prepare Garment Care customer voice note", {
+        orderId: text(job.get("orderId"), 128),
+        jobId,
+        message: error && error.message ? error.message : String(error),
+      });
       instructionAudioUrl = null;
     }
   }
@@ -3254,7 +3350,8 @@ exports.getGarmentCareServicePartnerDetails = functions.https.onCall(async (data
   if (!job.exists) fail("not-found", "Garment Care service job was not found.");
   const order = await db.collection("garment_care_orders").doc(text(job.get("orderId"), 128)).get();
   if (!order.exists) fail("not-found", "Garment Care order was not found.");
-  if (order.get("customerUid") !== auth.uid) await requireAdmin(context);
+  const isCustomer = order.get("customerUid") === auth.uid;
+  if (!isCustomer) await requireAdmin(context);
   const accountId = text(job.get("assignedPartnerAccountId"), 128);
   const profileId = text(job.get("assignedPartnerProfileId"), 128);
   if (!accountId || !profileId) {
@@ -3267,6 +3364,14 @@ exports.getGarmentCareServicePartnerDetails = functions.https.onCall(async (data
   ]);
   if (!profile.exists || profile.get("role") !== "partner" || profile.get("partnerType") !== "garmentCare") {
     fail("not-found", "The assigned Garment Care service Partner could not be found.");
+  }
+  if (isCustomer) {
+    return {
+      assigned: true,
+      name: "SuiSakhi Garment Care Partner",
+      contactPhone: "",
+      additionalContactPhones: [],
+    };
   }
   const profileData = profile.data() || {};
   const accountData = account.data() || {};
@@ -3676,6 +3781,7 @@ exports.respondToGarmentCareItemRevision = functions.https.onCall(async (data, c
       }
       const shipmentRef = db.collection("garment_care_shipments").doc();
       const packageRef = db.collection("garment_care_packages").doc();
+      const customerAddress = order.get("pickupAddressSnapshot") || {};
       tx.create(shipmentRef, {
         shipmentId: shipmentRef.id, orderId: job.get("orderId"), orderNumber: job.get("orderNumber"),
         deliveryGroupId: job.get("deliveryGroupId"), itemId: job.get("itemId"),
@@ -3689,6 +3795,8 @@ exports.respondToGarmentCareItemRevision = functions.https.onCall(async (data, c
         fromPartnerContactPhone: job.get("assignedPartnerContactPhone") || revision.get("partnerContactPhone") || null,
         deliveryPartnerName: job.get("assignedPartnerName") || revision.get("partnerName") || null,
         deliveryPartnerContactPhone: job.get("assignedPartnerContactPhone") || revision.get("partnerContactPhone") || null,
+        customerName: text(customerAddress.name, 120),
+        customerContactPhone: text(customerAddress.mobileNumber || order.get("customerPhone"), 32),
         toPartnerAccountId: job.get("assignedPartnerAccountId") || revision.get("partnerAccountId"),
         toPartnerProfileId: job.get("assignedPartnerProfileId") || revision.get("partnerProfileId"),
         status: "planned", reason: "Customer removed item after Partner requested a change.",
@@ -3699,7 +3807,13 @@ exports.respondToGarmentCareItemRevision = functions.https.onCall(async (data, c
         deliveryGroupId: job.get("deliveryGroupId"), garmentIds: [job.get("garmentId")],
         packageType: "customer_return_container", temporary: true, createdAt: SERVER_TIMESTAMP(),
       });
-      for (const candidate of allJobs.docs) tx.update(candidate.ref, { status: "cancelled", dispatchEligible: false, updatedAt: SERVER_TIMESTAMP() });
+      for (const candidate of allJobs.docs) tx.update(candidate.ref, {
+        status: "cancelled",
+        dispatchEligible: false,
+        returnWithShipmentId: shipmentRef.id,
+        returnWithDeliveryGroupId: job.get("deliveryGroupId"),
+        updatedAt: SERVER_TIMESTAMP(),
+      });
       removedItems.forEach((removedItem, index) => {
         if (removedItem.exists) tx.update(removedItemRefs[index], { status: "removed_by_customer", removedAt: SERVER_TIMESTAMP() });
       });
@@ -3846,13 +3960,12 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
     templateName: text(rawTreatmentRecord.templateName, 80),
     templateVersionId: text(rawTreatmentRecord.templateVersionId, 128),
   };
+  const treatmentRecordProvided = Object.values(treatmentRecord).some(Boolean);
+  const storedTreatmentRecord = treatmentRecordProvided ? treatmentRecord : null;
   const ref = db.collection("garment_care_service_jobs").doc(jobId);
   const supportedTargets = new Set(Object.values(JOB_TRANSITIONS).flat());
   if (!jobId || !supportedTargets.has(target)) {
     fail("invalid-argument", "Choose a supported Service Job action.");
-  }
-  if (target === "completed" && !treatmentRecord.methodUsed) {
-    fail("invalid-argument", "Record the care method actually used before completing this garment service.");
   }
   const progressRank = {
     offered: 0,
@@ -4035,7 +4148,7 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
               ),
               inspection: inspectionInvoiceSnapshot(jobQuote),
               treatmentRecord: job.id === jobId
-                ? treatmentRecord
+                ? storedTreatmentRecord
                 : job.get("treatmentRecord") || null,
             });
           }
@@ -4080,6 +4193,12 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
       const garmentDisplayNamesById = Object.fromEntries(returnGarments
         .filter((item) => item.displayName)
         .map((item) => [item.garmentId, item.displayName]));
+      const returnJobIds = [...new Set([
+        ...orderJobsForReturn.filter((job) => returnGarmentIds.includes(text(job.get("garmentId"), 128)))
+          .map((job) => job.id),
+        ...relatedGarmentSiblingJobs.map((job) => job.id),
+      ])];
+      const customerAddress = order && order.pickupAddressSnapshot || {};
       tx.create(returnShipmentRef, {
         shipmentId: returnShipmentRef.id,
         orderId: snap.get("orderId"),
@@ -4096,16 +4215,14 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
         returnIncludesCustomerDeclinedGarmentIds: rejectedGarments.map((item) => item.garmentId),
         relatedPaymentRequirements: relatedGarmentPaymentRequirements,
         requiredPaymentGroupIds: relatedGarmentPaymentRequirements.map((item) => item.deliveryGroupId),
-        returnJobIds: [...new Set([
-          ...orderJobsForReturn.filter((job) => returnGarmentIds.includes(text(job.get("garmentId"), 128)))
-            .map((job) => job.id),
-          ...relatedGarmentSiblingJobs.map((job) => job.id),
-        ])],
+        returnJobIds,
         cartCheckoutId: text(order.cartCheckoutId, 128) || null,
         packageId: returnPackageRef.id,
         shipmentType: "customer_return",
         deliveryMode: "service_partner",
         toCustomerUid: order && order.customerUid,
+        customerName: text(customerAddress.name, 120),
+        customerContactPhone: text(customerAddress.mobileNumber || order.customerPhone, 32),
         fromPartnerAccountId: accountId,
         fromPartnerProfileId: profileId,
         fromPartnerName: text(snap.get("assignedPartnerName"), 120),
@@ -4135,18 +4252,13 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
         temporary: true,
         createdAt: SERVER_TIMESTAMP(),
       });
-      for (const rejectedGarment of rejectedGarments) {
-        for (const candidate of orderJobsForReturn.filter((item) =>
-          text(item.get("garmentId"), 128) === rejectedGarment.garmentId)) {
-          tx.update(candidate.ref, {
-            returnWithShipmentId: returnShipmentRef.id,
-            returnWithDeliveryGroupId: snap.get("deliveryGroupId"),
-            updatedAt: SERVER_TIMESTAMP(),
-          });
-        }
-      }
-      for (const relatedJob of relatedGarmentSiblingJobs) {
-        tx.update(relatedJob.ref, {
+      for (const returnJob of [
+        ...orderJobsForReturn,
+        ...relatedGarmentSiblingJobs,
+      ]) {
+        if (!returnGarmentIds.includes(text(returnJob.get("garmentId"), 128)) ||
+            returnJob.id === jobId) continue;
+        tx.update(returnJob.ref, {
           returnWithShipmentId: returnShipmentRef.id,
           returnWithDeliveryGroupId: snap.get("deliveryGroupId"),
           updatedAt: SERVER_TIMESTAMP(),
@@ -4156,7 +4268,7 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
 
     tx.update(ref, {
       status: target,
-      ...(target === "completed" ? { treatmentRecord, treatmentRecordedAt: SERVER_TIMESTAMP() } : {}),
+      ...(target === "completed" ? { treatmentRecord: storedTreatmentRecord, treatmentRecordedAt: SERVER_TIMESTAMP() } : {}),
       ...(target === "accepted" ? { acceptedAt: SERVER_TIMESTAMP(), inspectionStartedAt: admin.firestore.FieldValue.delete() } : {}),
       ...(target === "inspectionPending" ? {
         acceptedAt: snap.get("acceptedAt") || snap.get("updatedAt") || SERVER_TIMESTAMP(),
@@ -4171,7 +4283,11 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
         assignedPartnerProfileId: admin.firestore.FieldValue.delete(),
       } : {}),
       ...(returnShipmentRef
-        ? { outgoingShipmentIds: admin.firestore.FieldValue.arrayUnion(returnShipmentRef.id) }
+        ? {
+          outgoingShipmentIds: admin.firestore.FieldValue.arrayUnion(returnShipmentRef.id),
+          returnWithShipmentId: returnShipmentRef.id,
+          returnWithDeliveryGroupId: snap.get("deliveryGroupId"),
+        }
         : {}),
       updatedAt: SERVER_TIMESTAMP(),
     });
@@ -4190,7 +4306,7 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
       partnerProfileId: profileId,
       at: SERVER_TIMESTAMP(),
       note: text(data && data.note, 800),
-      ...(target === "completed" ? { treatmentRecord } : {}),
+      ...(target === "completed" ? { treatmentRecord: storedTreatmentRecord } : {}),
     });
     if (target === "completed") {
       for (const dependent of dependentJobs) {
@@ -4233,7 +4349,7 @@ exports.advanceGarmentCareServiceJob = functions.runWith({ timeoutSeconds: 120 }
           serviceAmount: Number(quote.serviceAmount) || 0,
           currency: quote.currency || "INR",
         },
-        treatmentRecord,
+        treatmentRecord: storedTreatmentRecord,
         qualityResult: "passed",
         evidencePaths: Array.isArray(quote.inspectionEvidencePaths) ? quote.inspectionEvidencePaths : [],
         customerAuthorizedException: quote.additionalServiceReason || quote.optionalNote || null,
@@ -4946,6 +5062,7 @@ exports.recordGarmentCareHandover = functions.https.onCall(async (data, context)
             : await Promise.all(relatedReturnJobIds.map((id) =>
               tx.get(db.collection("garment_care_service_jobs").doc(id))))
           : [];
+        const returnJobsNeedingLinkRepair = [];
         const relatedPaymentState = await readShipmentRelatedPaymentState(tx, record);
         if (!returnOnly && (!serviceJobs || serviceJobs.empty ||
             serviceJobs.docs.some((job) =>
@@ -4961,10 +5078,28 @@ exports.recordGarmentCareHandover = functions.https.onCall(async (data, context)
               /^declined by customer\b/i.test(text(job.get("customerDecisionNote"), 800))))) {
           fail("failed-precondition", "The customer-declined garment must finish all care steps before its no-charge return.");
         }
-        if (!returnOnly && relatedReturnJobs.some((job) => !job.exists ||
-            !TERMINAL_GARMENT_CARE_JOB_STATUSES.has(job.get("status")) ||
-            text(job.get("returnWithShipmentId"), 128) !== shipmentId)) {
-          fail("failed-precondition", "Every service for the garments in this return must be complete and linked to the same handover.");
+        if (!returnOnly) {
+          if (relatedReturnJobs.some((job) => !job.exists)) {
+            fail("failed-precondition", "This return is missing a service record. Contact SuiSakhi support before handover.");
+          }
+          if (relatedReturnJobs.some((job) =>
+            !TERMINAL_GARMENT_CARE_JOB_STATUSES.has(job.get("status")))) {
+            fail("failed-precondition", "Complete every service for the garments in this return before handover.");
+          }
+          if (relatedReturnJobs.some((job) => {
+            const linkedShipmentId = text(job.get("returnWithShipmentId"), 128);
+            return linkedShipmentId && linkedShipmentId !== shipmentId;
+          })) {
+            fail("failed-precondition", "A service for these garments is already linked to another return handover.");
+          }
+          // Older return shipments can list completed jobs without the reverse
+          // job-to-shipment link. Repair that missing link atomically, while
+          // preserving the checks above for unfinished or conflicting work.
+          for (const job of relatedReturnJobs) {
+            if (text(job.get("returnWithShipmentId"), 128) === shipmentId &&
+                text(job.get("returnWithDeliveryGroupId"), 128) === deliveryGroupId) continue;
+            returnJobsNeedingLinkRepair.push(job);
+          }
         }
         if (!returnOnly && (!invoice || !invoice.exists)) {
           fail("failed-precondition", "This garment sub-order's final invoice is prepared after its services are complete.");
@@ -4985,6 +5120,13 @@ exports.recordGarmentCareHandover = functions.https.onCall(async (data, context)
         }
         if (!relatedPaymentState.allPaid) {
           fail("failed-precondition", "Pay every earlier completed service invoice for this garment before returning it to the Customer.");
+        }
+        for (const job of returnJobsNeedingLinkRepair) {
+          tx.update(job.ref, {
+            returnWithShipmentId: shipmentId,
+            returnWithDeliveryGroupId: deliveryGroupId,
+            updatedAt: SERVER_TIMESTAMP(),
+          });
         }
       }
       eventType = "released";
@@ -5750,11 +5892,12 @@ exports.completeSandboxGarmentCarePayment = functions.https.onCall(async (data, 
     fail("invalid-argument", "Choose an invoice and a valid test payment method.");
   }
   const invoiceRef = db.collection("garment_care_invoices").doc(invoiceId);
+  let deliveryGroupId = "";
   const result = await db.runTransaction(async (tx) => {
     const invoice = await tx.get(invoiceRef);
     if (!invoice.exists) fail("not-found", "The final invoice was not found.");
     const orderId = text(invoice.get("orderId"), 128);
-    const deliveryGroupId = text(invoice.get("deliveryGroupId"), 128);
+    deliveryGroupId = text(invoice.get("deliveryGroupId"), 128);
     if (!orderId || !deliveryGroupId || invoiceId !== deliveryGroupId) {
       fail("failed-precondition", "The invoice is not linked to a delivery group.");
     }
@@ -5805,6 +5948,20 @@ exports.completeSandboxGarmentCarePayment = functions.https.onCall(async (data, 
         invoiceLineJobIds.size !== completedJobIds.size ||
         [...invoiceLineJobIds].some((jobId) => !completedJobIds.has(jobId))) {
       fail("failed-precondition", "This invoice must include completed services only; contact support to correct its lines.");
+    }
+    const declinedGroupIds = new Set(jobs.docs
+      .filter((job) => job.get("status") === "blocked" &&
+        /^declined by customer\b/i.test(text(job.get("customerDecisionNote"), 800)))
+      .map((job) => text(job.get("deliveryGroupId"), 128)).filter(Boolean));
+    const billableGroupIds = new Set(jobs.docs
+      .filter((job) => job.get("status") === "completed" &&
+        !declinedGroupIds.has(text(job.get("deliveryGroupId"), 128)))
+      .map((job) => text(job.get("deliveryGroupId"), 128)).filter(Boolean));
+    const allOrderJobsComplete = jobs.docs.length > 0 && jobs.docs.every((job) =>
+      TERMINAL_GARMENT_CARE_JOB_STATUSES.has(job.get("status")));
+    if (!allOrderJobsComplete || billableGroupIds.size !== 1 ||
+        !billableGroupIds.has(deliveryGroupId)) {
+      fail("failed-precondition", "Garments in this order group must be invoiced and paid together after all care is complete.");
     }
     const paymentState = await readGarmentCareOrderPaymentState(tx, order, jobs);
     const followOnServicePending = paymentState.allServicesComplete &&
@@ -6492,6 +6649,8 @@ exports.respondToGarmentCareConsent = functions.https.onCall(async (data, contex
             relatedPaymentRequirements,
             requiredPaymentGroupIds: relatedPaymentGroupIds,
             returnJobIds: currentGarmentJobs.map((candidate) => candidate.id),
+            customerName: text((orderSnap.get("pickupAddressSnapshot") || {}).name, 120),
+            customerContactPhone: text((orderSnap.get("pickupAddressSnapshot") || {}).mobileNumber || orderSnap.get("customerPhone"), 32),
             cartCheckoutId: text(orderSnap.get("cartCheckoutId"), 128) || null,
             packageId: returnOnlyPackageRef.id,
             shipmentType: "customer_return",
@@ -6636,6 +6795,37 @@ exports.completeSandboxGarmentCarePaymentBatch = functions.https.onCall(async (d
         paymentBatchId: text(states[0].invoice.get("paymentBatchId"), 128) || null,
       };
     }
+    if (!jobs.docs.length || jobs.docs.some((job) =>
+      !TERMINAL_GARMENT_CARE_JOB_STATUSES.has(job.get("status")))) {
+      fail("failed-precondition", "Payment is available after every garment in this order group finishes care.");
+    }
+    const declinedGroupIds = new Set(jobs.docs
+      .filter((job) => job.get("status") === "blocked" &&
+        /^declined by customer\b/i.test(text(job.get("customerDecisionNote"), 800)))
+      .map((job) => text(job.get("deliveryGroupId"), 128)).filter(Boolean));
+    const requiredGroupIds = [...new Set(jobs.docs
+      .filter((job) => !["cancelled", "blocked"].includes(job.get("status")) &&
+        !declinedGroupIds.has(text(job.get("deliveryGroupId"), 128)))
+      .map((job) => text(job.get("deliveryGroupId"), 128)).filter(Boolean))];
+    const orderInvoices = await tx.get(db.collection("garment_care_invoices")
+      .where("orderId", "==", orderId));
+    const invoiceByGroupId = new Map(orderInvoices.docs.map((invoice) =>
+      [text(invoice.get("deliveryGroupId"), 128), invoice]));
+    if (!requiredGroupIds.length || requiredGroupIds.some((groupId) => {
+      const invoice = invoiceByGroupId.get(groupId);
+      return !invoice || !["issued", "paid"].includes(invoice.get("invoiceStatus"));
+    })) {
+      fail("failed-precondition", "The single invoice for this complete order group is still being prepared. Refresh and retry shortly.");
+    }
+    const allUnpaidInvoiceIds = orderInvoices.docs
+      .filter((invoice) => requiredGroupIds.includes(text(invoice.get("deliveryGroupId"), 128)) &&
+        invoice.get("invoiceStatus") === "issued")
+      .map((invoice) => invoice.id).sort();
+    const requestedInvoiceIds = [...invoiceIds].sort();
+    if (allUnpaidInvoiceIds.length !== requestedInvoiceIds.length ||
+        allUnpaidInvoiceIds.some((id, index) => id !== requestedInvoiceIds[index])) {
+      fail("failed-precondition", "Select the complete order-group invoice. Separate garment payments are not supported.");
+    }
     for (const row of states) {
       if (!row.group.exists || !row.payment.exists ||
           row.payment.get("invoiceId") !== row.invoice.id ||
@@ -6679,7 +6869,6 @@ exports.completeSandboxGarmentCarePaymentBatch = functions.https.onCall(async (d
       );
     const total = Math.round(rows.reduce((sum, row) => sum + row.amount, 0) * 100) / 100;
     const paymentBatchRef = db.collection("garment_care_payment_batches").doc();
-    const batchPaymentRef = db.collection("garment_care_payments").doc(`payment_batch_${paymentBatchRef.id}`);
     const invoiceLines = rows.map((row) => {
       const first = (Array.isArray(row.invoice.get("lines")) ? row.invoice.get("lines") : [])[0] || {};
       const dna = first.garmentDna && typeof first.garmentDna === "object" ? first.garmentDna : {};
@@ -6705,30 +6894,9 @@ exports.completeSandboxGarmentCarePaymentBatch = functions.https.onCall(async (d
       logisticsTotal: sumField("logisticsTotal"),
     };
 
-    tx.create(batchPaymentRef, {
-      paymentId: batchPaymentRef.id,
-      paymentBatchId,
-      invoiceIds,
-      deliveryGroupIds: [...batchGroupIds],
-      orderId,
-      orderNumber: order.get("orderNumber") || null,
-      customerUid: auth.uid,
-      amount: total,
-      currency: "INR",
-      status: "captured",
-      paymentProvider: "sandbox",
-      paymentMethod: method,
-      providerReadiness: "sandbox_test_only_no_money_moved",
-      providerVerifiedCapture: true,
-      capturedAmount: total,
-      refundedAmount: 0,
-      allocationStatus: "sandbox_not_allocated",
-      collectionMode: "customer_prepaid_before_delivery",
-      createdAt: now,
-      capturedAt: now,
-    });
     tx.create(paymentBatchRef, {
       paymentBatchId,
+      invoiceType: "order_group_combined",
       orderId,
       orderNumber: order.get("orderNumber") || null,
       serviceGroupCode: text(order.get("serviceGroupCode"), 80) || null,
@@ -6741,7 +6909,6 @@ exports.completeSandboxGarmentCarePaymentBatch = functions.https.onCall(async (d
       currency: "INR",
       invoiceStatus: "paid",
       paymentStatus: "captured",
-      paymentId: batchPaymentRef.id,
       paymentMethod: `sandbox_${method}`,
       noMoneyMoved: true,
       createdAt: now,
@@ -6756,7 +6923,6 @@ exports.completeSandboxGarmentCarePaymentBatch = functions.https.onCall(async (d
         providerVerifiedCapture: true,
         capturedAmount: row.amount,
         paymentBatchId,
-        batchPaymentId: batchPaymentRef.id,
         capturedAt: now,
         allocationStatus: "sandbox_not_allocated",
         updatedAt: now,
@@ -6813,7 +6979,6 @@ exports.completeSandboxGarmentCarePaymentBatch = functions.https.onCall(async (d
     tx.create(orderRef.collection("events").doc(), {
       type: "garment_care_sandbox_payment_batch_completed",
       paymentBatchId,
-      paymentId: batchPaymentRef.id,
       invoiceIds,
       deliveryGroupIds: [...batchGroupIds],
       amount: total,
@@ -6825,7 +6990,6 @@ exports.completeSandboxGarmentCarePaymentBatch = functions.https.onCall(async (d
     tx.create(db.collection("garment_care_payment_events").doc(), {
       eventType: "sandbox_payment_batch_completed_no_money_moved",
       paymentBatchId,
-      paymentId: batchPaymentRef.id,
       invoiceIds,
       orderId,
       orderNumber: order.get("orderNumber") || null,

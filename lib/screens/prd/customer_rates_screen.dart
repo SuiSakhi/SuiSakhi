@@ -10,8 +10,10 @@ import '../../core/constants/app_text_styles.dart';
 import '../../core/metadata/garment_care_catalog_metadata.dart';
 import '../../models/garment_care_domain.dart';
 import '../../models/prd_catalog.dart';
+import '../../models/stitching_rate.dart';
 import '../../services/garment_care_service.dart';
 import '../../services/quick_care_pricing_service.dart';
+import '../../services/stitching_pricing_service.dart';
 
 class CustomerRatesScreen extends StatefulWidget {
   const CustomerRatesScreen({super.key});
@@ -24,6 +26,8 @@ class _CustomerRatesScreenState extends State<CustomerRatesScreen> {
   Map<String, double> _garmentCareRates = const {};
   Map<String, Map<String, double>> _itemRates = const {};
   double _garmentCareLogistics = 0;
+  Map<String, dynamic> _stitchingPricingPolicy =
+      StitchingPricingService.defaultPolicy();
   bool _loadingGarmentCare = true;
   String? _garmentCareError;
   Map<String, double> _quickCareRates = const {};
@@ -34,9 +38,25 @@ class _CustomerRatesScreenState extends State<CustomerRatesScreen> {
   void initState() {
     super.initState();
     unawaited(AppState.instance.loadRates());
+    unawaited(_loadStitchingPricingPolicy());
     unawaited(_loadGarmentCareRates());
     unawaited(_loadQuickCareRates());
   }
+
+  Future<void> _loadStitchingPricingPolicy() async {
+    final policy = await StitchingPricingService.loadPolicy();
+    if (!mounted) return;
+    setState(() => _stitchingPricingPolicy = policy);
+  }
+
+  double _customerStitchingTotal(StitchingRate rate) =>
+      StitchingPricingService.customerPriceForSelection(
+        rate: rate,
+        dressType: rate.dressType,
+        occasion: null,
+        fabric: null,
+        policy: _stitchingPricingPolicy,
+      );
 
   Future<void> _loadQuickCareRates() async {
     try {
@@ -129,24 +149,26 @@ class _CustomerRatesScreenState extends State<CustomerRatesScreen> {
           const SizedBox(height: 16),
           ListenableBuilder(
             listenable: AppState.instance,
-            builder: (context, _) => _section(
-              title: 'Tailoring',
-              icon: Icons.checkroom_outlined,
-              child: AppState.instance.rates.isEmpty
-                  ? const Text('Current tailoring rates are unavailable.')
-                  : Column(
-                      children: [
-                        for (final rate in AppState.instance.rates)
-                          _rateRow(
-                            rate.dressType,
-                            '₹${(rate.customerPrice ?? rate.basePrice).toStringAsFixed(0)}',
-                            note: rate.notes == null || rate.notes!.isEmpty
-                                ? 'Partner rate ₹${rate.basePrice.toStringAsFixed(0)}'
-                                : '${rate.notes} · Partner rate ₹${rate.basePrice.toStringAsFixed(0)}',
-                          ),
-                      ],
-                    ),
-            ),
+            builder: (context, _) {
+              final rates = StitchingPricingService.canonicalRates(
+                AppState.instance.rates,
+              ).where((rate) => _customerStitchingTotal(rate) > 0);
+              return _section(
+                title: 'Tailoring',
+                icon: Icons.checkroom_outlined,
+                child: rates.isEmpty
+                    ? const Text('Current tailoring rates are unavailable.')
+                    : Column(
+                        children: [
+                          for (final rate in rates)
+                            _rateRow(
+                              rate.dressType,
+                              '₹${_formatRateAmount(_customerStitchingTotal(rate))}',
+                            ),
+                        ],
+                      ),
+              );
+            },
           ),
           const SizedBox(height: 12),
           _section(
@@ -333,4 +355,8 @@ class _CustomerRatesScreenState extends State<CustomerRatesScreen> {
       ],
     ),
   );
+
+  String _formatRateAmount(double amount) => amount == amount.roundToDouble()
+      ? amount.toStringAsFixed(0)
+      : amount.toStringAsFixed(2);
 }

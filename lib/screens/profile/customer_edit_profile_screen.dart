@@ -317,9 +317,16 @@ class _CustomerEditProfileScreenState extends State<CustomerEditProfileScreen> {
             const SizedBox(height: 14),
 
             const _SectionTitle(title: 'Notification Preferences'),
+            const Padding(
+              padding: EdgeInsets.only(bottom: 10),
+              child: Text(
+                'Notification choices are saved to your profile. WhatsApp is available only for supported events when configured; email and SMS delivery are not active yet. Order updates remain available in the app.',
+                style: TextStyle(color: Colors.black54, height: 1.4),
+              ),
+            ),
             _PreferenceSwitch(
               title: 'SMS Notifications',
-              subtitle: 'Receive SMS for order and profile updates',
+              subtitle: 'Preference saved; SMS delivery is not active yet',
               value: _smsEnabled,
               onChanged: (value) {
                 setState(() => _smsEnabled = value);
@@ -327,7 +334,7 @@ class _CustomerEditProfileScreenState extends State<CustomerEditProfileScreen> {
             ),
             _PreferenceSwitch(
               title: 'WhatsApp Notifications',
-              subtitle: 'Receive WhatsApp updates where available',
+              subtitle: 'Supported events when WhatsApp is configured',
               value: _whatsappEnabled,
               onChanged: (value) {
                 setState(() => _whatsappEnabled = value);
@@ -335,7 +342,7 @@ class _CustomerEditProfileScreenState extends State<CustomerEditProfileScreen> {
             ),
             _PreferenceSwitch(
               title: 'App Notifications',
-              subtitle: 'Receive in-app notifications',
+              subtitle: 'Order updates remain available in My Orders',
               value: _appNotificationsEnabled,
               onChanged: (value) {
                 setState(() => _appNotificationsEnabled = value);
@@ -343,7 +350,7 @@ class _CustomerEditProfileScreenState extends State<CustomerEditProfileScreen> {
             ),
             _PreferenceSwitch(
               title: 'Email Notifications',
-              subtitle: 'Receive email updates',
+              subtitle: 'Preference saved; email delivery is not active yet',
               value: _emailNotificationsEnabled,
               onChanged: (value) {
                 setState(() => _emailNotificationsEnabled = value);

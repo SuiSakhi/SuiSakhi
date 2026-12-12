@@ -311,10 +311,55 @@ class _OwnerPartnerManagementScreenState
       builder: (context) => SafeArea(
         child: FractionallySizedBox(
           heightFactor: .92,
-          child: _PartnerDetailsSheet(partner: partner),
+          child: _PartnerDetailsSheet(
+            partner: partner,
+            onSave: (enabled, orderMode) =>
+                _saveFashionStoreSettings(partner, enabled, orderMode),
+          ),
         ),
       ),
     );
+  }
+
+  Future<void> _saveFashionStoreSettings(
+    Map<String, dynamic> partner,
+    bool enabled,
+    String orderMode,
+  ) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      throw StateError('Your sign-in has expired. Sign in again and retry.');
+    }
+    await user.getIdToken(true);
+    final response = await FirebaseFunctions.instance
+        .httpsCallable('listHelpdeskOrders')
+        .call(<String, dynamic>{
+          'action': 'updateFashionStorePartnerSettings',
+          'accountId': partner['accountId'],
+          'profileId': partner['profileId'],
+          'fashionStoreEnabled': enabled,
+          'fashionStoreOrderMode': orderMode,
+        });
+    final result = Map<String, dynamic>.from(response.data as Map);
+    if (result['ok'] != true) {
+      throw StateError('Fashion Store settings could not be saved.');
+    }
+    if (!mounted) return;
+    setState(() {
+      _partners = _partners
+          .map((item) {
+            if (item['accountId'] != partner['accountId'] ||
+                item['profileId'] != partner['profileId']) {
+              return item;
+            }
+            return {
+              ...item,
+              'fashionStoreEnabled': enabled,
+              'fashionStoreOrderMode': orderMode,
+            };
+          })
+          .toList(growable: false);
+    });
   }
 }
 
@@ -577,13 +622,54 @@ class _PartnerCard extends StatelessWidget {
   }
 }
 
-class _PartnerDetailsSheet extends StatelessWidget {
-  const _PartnerDetailsSheet({required this.partner});
+class _PartnerDetailsSheet extends StatefulWidget {
+  const _PartnerDetailsSheet({required this.partner, required this.onSave});
 
   final Map<String, dynamic> partner;
+  final Future<void> Function(bool enabled, String orderMode) onSave;
+
+  @override
+  State<_PartnerDetailsSheet> createState() => _PartnerDetailsSheetState();
+}
+
+class _PartnerDetailsSheetState extends State<_PartnerDetailsSheet> {
+  late bool _fashionStoreEnabled;
+  late String _fashionStoreOrderMode;
+  bool _savingFashionStoreSettings = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fashionStoreEnabled = widget.partner['fashionStoreEnabled'] != false;
+    _fashionStoreOrderMode =
+        widget.partner['fashionStoreOrderMode'] == 'direct_order'
+        ? 'direct_order'
+        : 'enquiry';
+  }
+
+  Future<void> _saveFashionStoreSettings() async {
+    setState(() => _savingFashionStoreSettings = true);
+    try {
+      await widget.onSave(_fashionStoreEnabled, _fashionStoreOrderMode);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Fashion Store settings saved.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not save Fashion Store settings: $error'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _savingFashionStoreSettings = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final partner = widget.partner;
     final work = (partner['work'] as List<dynamic>? ?? const [])
         .whereType<Map>()
         .map((item) => Map<String, dynamic>.from(item))
@@ -703,6 +789,74 @@ class _PartnerDetailsSheet extends StatelessWidget {
             ),
           ],
         ),
+        if (const {'brand', 'boutique'}.contains(partner['partnerType']))
+          _DetailSection(
+            title: 'Fashion Store controls',
+            children: [
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 14),
+                child: Text(
+                  'These settings apply only to this Partner’s Fashion Store listings. Partner account activation and other services are unchanged.',
+                  style: TextStyle(color: AppColors.textSecondary),
+                ),
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                title: const Text('Show products to customers'),
+                subtitle: Text(
+                  _fashionStoreEnabled
+                      ? 'Published products appear in Fashion Store.'
+                      : 'Products from this Partner are hidden in Fashion Store.',
+                ),
+                value: _fashionStoreEnabled,
+                onChanged: _savingFashionStoreSettings
+                    ? null
+                    : (value) => setState(() => _fashionStoreEnabled = value),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+                child: DropdownButtonFormField<String>(
+                  initialValue: _fashionStoreOrderMode,
+                  decoration: const InputDecoration(
+                    labelText: 'Customer action',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'enquiry',
+                      child: Text('Send enquiry'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'direct_order',
+                      child: Text('Place order online'),
+                    ),
+                  ],
+                  onChanged: _savingFashionStoreSettings
+                      ? null
+                      : (value) {
+                          if (value != null) {
+                            setState(() => _fashionStoreOrderMode = value);
+                          }
+                        },
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                child: FilledButton.icon(
+                  onPressed: _savingFashionStoreSettings
+                      ? null
+                      : _saveFashionStoreSettings,
+                  icon: _savingFashionStoreSettings
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.save_outlined),
+                  label: const Text('Save Fashion Store settings'),
+                ),
+              ),
+            ],
+          ),
         _DetailSection(
           title: 'Availability and activity',
           children: [

@@ -12,12 +12,14 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/garment_care_colors.dart';
+import '../../core/garment_care_partner_visibility.dart';
 import '../../core/garment_care_guidance.dart';
 import '../../models/garment_care_completion_template.dart';
 import '../../models/garment_care_domain.dart';
 import '../../services/garment_care_service.dart';
 import '../../widgets/audio_note_player.dart';
 import '../../widgets/orders/order_stage_progress.dart';
+import '../../widgets/partner/partner_availability_card.dart';
 
 class GarmentCareJobsScreen extends StatefulWidget {
   const GarmentCareJobsScreen({
@@ -179,6 +181,15 @@ class _GarmentCareJobsScreenState extends State<GarmentCareJobsScreen> {
                   )
                   .map((job) => job.id)
                   .toSet();
+              final waitingReturnJobIds = jobs
+                  .where(
+                    (job) => isGarmentCareJobAwaitingReturn(
+                      job.data(),
+                      outgoingShipments.map((shipment) => shipment.data()),
+                    ),
+                  )
+                  .map((job) => job.id)
+                  .toSet();
               final visibleJobs = jobs
                   .where((job) {
                     final status = job.data()['status']?.toString() ?? '';
@@ -197,15 +208,17 @@ class _GarmentCareJobsScreenState extends State<GarmentCareJobsScreen> {
                       'care' => status == 'inProgress',
                       'quality' => status == 'qualityCheck',
                       'completed' => status == 'completed' && orderDelivered,
-                      'active' => [
-                        'accepted',
-                        'inspectionPending',
-                        'awaitingConsent',
-                        'awaitingCustomerEdit',
-                        'readyToStart',
-                        'inProgress',
-                        'qualityCheck',
-                      ].contains(status),
+                      'active' =>
+                        [
+                              'accepted',
+                              'inspectionPending',
+                              'awaitingConsent',
+                              'awaitingCustomerEdit',
+                              'readyToStart',
+                              'inProgress',
+                              'qualityCheck',
+                            ].contains(status) ||
+                            waitingReturnJobIds.contains(job.id),
                       _ => false,
                     };
                   })
@@ -919,8 +932,12 @@ class _GarmentCareJobsScreenState extends State<GarmentCareJobsScreen> {
     final orderLabel = orderNumber.isEmpty
         ? 'Order number pending'
         : 'Order $orderNumber';
+    final assignedToThisPartner =
+        data['assignedPartnerAccountId'] == accountId &&
+        data['assignedPartnerProfileId'] == profileId;
     final pickupDetailsRelevant =
-        !isNextService && (status == 'offered' || status == 'accepted');
+        assignedToThisPartner &&
+        !const {'queued', 'cancelled', 'blocked', 'rejected'}.contains(status);
     final hasMaterial = (data['material']?.toString().trim() ?? '').isNotEmpty;
     final careAudioPath = data['careAudioStoragePath']?.toString().trim() ?? '';
     final timestampKeys = switch (status) {
@@ -1333,21 +1350,36 @@ class _GarmentCareJobsScreenState extends State<GarmentCareJobsScreen> {
                   label: 'Mark Care Complete',
                   icon: Icons.check_circle_outline_rounded,
                   busy: actionBusy,
-                  onPressed: () => _runJobAction(job.id, () async {
-                    final treatmentRecord = await _requestTreatmentRecord(
-                      context,
-                      serviceName,
-                      serviceId,
-                      data['material']?.toString() ?? '',
-                    );
-                    if (!context.mounted || treatmentRecord == null) return;
-                    await _advance(
-                      context,
-                      job.id,
-                      'completed',
-                      treatmentRecord: treatmentRecord,
-                    );
-                  }),
+                  onPressed: () => _runJobAction(
+                    job.id,
+                    () => _advance(context, job.id, 'completed'),
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: actionBusy
+                        ? null
+                        : () => _runJobAction(job.id, () async {
+                            final treatmentRecord =
+                                await _requestTreatmentRecord(
+                                  context,
+                                  serviceName,
+                                  serviceId,
+                                  data['material']?.toString() ?? '',
+                                );
+                            if (!context.mounted || treatmentRecord == null) {
+                              return;
+                            }
+                            await _advance(
+                              context,
+                              job.id,
+                              'completed',
+                              treatmentRecord: treatmentRecord,
+                            );
+                          }),
+                    child: const Text('Add completion notes (optional)'),
+                  ),
                 ),
                 Align(
                   alignment: Alignment.centerRight,
@@ -2263,7 +2295,7 @@ class _CareTreatmentRecordDialogState
             maxLength: 240,
             onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(
-              labelText: 'Care method used *',
+              labelText: 'Care method used (optional)',
               hintText: 'e.g. hand wash, machine wash, dry clean, steam press',
             ),
           ),
@@ -2298,10 +2330,8 @@ class _CareTreatmentRecordDialogState
         child: const Text('Cancel'),
       ),
       FilledButton(
-        onPressed: _methodController.text.trim().isNotEmpty
-            ? _saveAndComplete
-            : null,
-        child: const Text('Save and complete'),
+        onPressed: _saveAndComplete,
+        child: const Text('Save notes and complete'),
       ),
     ],
   );
@@ -3428,9 +3458,10 @@ class _PartnerJobOrderDetailsState extends State<_PartnerJobOrderDetails> {
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
+    initiallyExpanded: true,
     tilePadding: EdgeInsets.zero,
     childrenPadding: const EdgeInsets.only(bottom: 8),
-    title: const Text('Pickup and Customer details'),
+    title: const Text('Customer and pickup details'),
     children: [
       FutureBuilder<Map<String, dynamic>>(
         future: _details,
@@ -3931,6 +3962,16 @@ class _CarePartnerAvailabilityCard extends StatefulWidget {
 
 class _CarePartnerAvailabilityCardState
     extends State<_CarePartnerAvailabilityCard> {
+  static const _workingDayOrder = <String>[
+    'monday',
+    'tuesday',
+    'wednesday',
+    'thursday',
+    'friday',
+    'saturday',
+    'sunday',
+  ];
+
   bool _saving = false;
 
   DocumentReference<Map<String, dynamic>> get _profileRef => FirebaseFirestore
@@ -3961,6 +4002,13 @@ class _CarePartnerAvailabilityCardState
       final available = settings['availableForOrders'] != false;
       final openAt = settings['openAt']?.toString() ?? '09:00';
       final closeAt = settings['closeAt']?.toString() ?? '20:00';
+      final rawDays = settings['workingDays'];
+      final workingDays = rawDays is List
+          ? _workingDayOrder
+                .where((day) => rawDays.any((value) => value.toString() == day))
+                .toList(growable: false)
+          : _workingDayOrder;
+      final hours = _slotsFor(workingDays, openAt, closeAt);
       return Container(
         padding: const EdgeInsets.fromLTRB(14, 12, 10, 7),
         decoration: BoxDecoration(
@@ -3985,7 +4033,7 @@ class _CarePartnerAvailabilityCardState
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        'Shop hours: ${_formatTime(context, openAt)} – ${_formatTime(context, closeAt)}',
+                        'Shop hours: ${partnerAvailabilityHoursLabel(context, hours)}',
                         style: const TextStyle(
                           color: GarmentCareColors.textSecondary,
                           fontSize: 12,
@@ -4022,30 +4070,21 @@ class _CarePartnerAvailabilityCardState
                   activeTrackColor: GarmentCareColors.primary,
                   onChanged: _saving
                       ? null
-                      : (value) => _save(value, openAt, closeAt),
+                      : (value) => _save(value, openAt, closeAt, workingDays),
                 ),
               ],
             ),
             const Divider(height: 13),
-            Row(
-              children: [
-                Expanded(
-                  child: _timeButton(
-                    context,
-                    'Opens',
-                    openAt,
-                    (value) => _save(available, value, closeAt),
-                  ),
-                ),
-                Expanded(
-                  child: _timeButton(
-                    context,
-                    'Closes',
-                    closeAt,
-                    (value) => _save(available, openAt, value),
-                  ),
-                ),
-              ],
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _saving
+                    ? null
+                    : () =>
+                          _editHours(available: available, initialSlots: hours),
+                icon: const Icon(Icons.calendar_month_outlined),
+                label: const Text('Select working days and hours'),
+              ),
             ),
             if (_saving) const LinearProgressIndicator(),
           ],
@@ -4054,43 +4093,44 @@ class _CarePartnerAvailabilityCardState
     },
   );
 
-  Widget _timeButton(
-    BuildContext context,
-    String label,
-    String value,
-    ValueChanged<String> onChanged,
-  ) => TextButton.icon(
-    onPressed: _saving
-        ? null
-        : () async {
-            final parts = value.split(':');
-            final picked = await showTimePicker(
-              context: context,
-              initialTime: TimeOfDay(
-                hour: int.tryParse(parts.first) ?? (label == 'Opens' ? 9 : 20),
-                minute: parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0,
-              ),
-            );
-            if (picked != null) {
-              onChanged(
-                '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}',
-              );
-            }
-          },
-    icon: const Icon(Icons.schedule_rounded, size: 18),
-    label: Text('$label ${_formatTime(context, value)}'),
-  );
+  List<AvailabilitySlot> _slotsFor(
+    List<String> days,
+    String openAt,
+    String closeAt,
+  ) => [
+    for (final day in days) {'day': day, 'start': openAt, 'end': closeAt},
+  ];
 
-  String _formatTime(BuildContext context, String value) {
-    final parts = value.split(':');
-    final time = TimeOfDay(
-      hour: parts.isNotEmpty ? int.tryParse(parts.first) ?? 9 : 9,
-      minute: parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0,
+  Future<void> _editHours({
+    required bool available,
+    required List<AvailabilitySlot> initialSlots,
+  }) async {
+    final slots = await showPartnerAvailabilityHoursDialog(
+      context,
+      title: 'Garment Care working hours',
+      initialSlots: initialSlots,
     );
-    return time.format(context);
+    if (slots == null || !mounted) return;
+    final days = slots
+        .map((slot) => slot['day']?.toString() ?? '')
+        .where(_workingDayOrder.contains)
+        .toSet()
+        .toList(growable: false);
+    if (days.isEmpty) return;
+    await _save(
+      available,
+      slots.first['start']?.toString() ?? '09:00',
+      slots.first['end']?.toString() ?? '20:00',
+      days,
+    );
   }
 
-  Future<void> _save(bool available, String openAt, String closeAt) async {
+  Future<void> _save(
+    bool available,
+    String openAt,
+    String closeAt,
+    List<String> workingDays,
+  ) async {
     setState(() => _saving = true);
     try {
       await GarmentCareService.updatePartnerPreferences(
@@ -4099,6 +4139,7 @@ class _CarePartnerAvailabilityCardState
         availableForOrders: available,
         openAt: openAt,
         closeAt: closeAt,
+        workingDays: workingDays,
       );
     } on FirebaseFunctionsException catch (error) {
       if (mounted) {
@@ -5211,6 +5252,8 @@ class _CustodyShipmentCardState extends State<_CustodyShipmentCard> {
         (data['toPartnerAccountId']?.toString().trim().isNotEmpty ?? false);
     final isFinalCustomerDelivery =
         type == 'customer_return' && !isPartnerToPartnerTransfer;
+    final customerName = data['customerName']?.toString().trim() ?? '';
+    final customerPhone = data['customerContactPhone']?.toString().trim() ?? '';
     final deliveryPartnerAcceptanceStatus =
         data['deliveryPartnerAcceptanceStatus']?.toString() ?? 'pending';
     final needsDeliveryAssignmentResponse =
@@ -5374,6 +5417,22 @@ class _CustodyShipmentCardState extends State<_CustodyShipmentCard> {
                 ),
             ],
             if (pickup) _pickupServices(),
+            if (type == 'customer_return' &&
+                deliveryAssignedToThisPartner &&
+                (customerName.isNotEmpty || customerPhone.isNotEmpty)) ...[
+              const SizedBox(height: 6),
+              if (customerName.isNotEmpty) Text('Customer: $customerName'),
+              if (customerPhone.isNotEmpty)
+                TextButton.icon(
+                  onPressed: () => _openExternalUri(
+                    context,
+                    Uri(scheme: 'tel', path: customerPhone),
+                  ),
+                  icon: const Icon(Icons.call_outlined, size: 18),
+                  label: Text('Call Customer · $customerPhone'),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                ),
+            ],
             if (type == 'customer_return' &&
                 !widget.incoming &&
                 status == 'planned') ...[
@@ -5884,13 +5943,17 @@ class _CustodyShipmentCardState extends State<_CustodyShipmentCard> {
     } on FirebaseFunctionsException catch (error) {
       if (mounted) {
         final errorMessage = error.message?.trim();
-        final message =
-            error.code == 'not-found' &&
-                (errorMessage == null ||
-                    errorMessage.isEmpty ||
-                    errorMessage.toUpperCase() == 'NOT_FOUND')
-            ? 'Delivery confirmation is unavailable. Please ask the app administrator to update the Garment Care service.'
-            : errorMessage ?? 'Could not confirm Customer handover.';
+        final message = switch (error.code) {
+          'unavailable' =>
+            'Could not reach the delivery service. Refresh this transfer before retrying; its status may take a moment to update.',
+          'deadline-exceeded' =>
+            'Delivery confirmation timed out. Refresh this transfer before retrying; the handover may already be recorded.',
+          'not-found' when errorMessage == null ||
+              errorMessage.isEmpty ||
+              errorMessage.toUpperCase() == 'NOT_FOUND' =>
+            'Delivery confirmation is unavailable. Please ask the app administrator to update the Garment Care service.',
+          _ => errorMessage ?? 'Could not confirm Customer handover.',
+        };
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(message)));

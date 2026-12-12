@@ -1,8 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
@@ -78,7 +75,9 @@ class _FashionStoreScreenState extends State<FashionStoreScreen> {
             if (!snapshot.hasData && !snapshot.hasError) {
               return const Center(child: CircularProgressIndicator());
             }
-            final allProducts = snapshot.data ?? const <StoreProduct>[];
+            final allProducts = (snapshot.data ?? const <StoreProduct>[])
+                .where((product) => product.visibleInFashionStore)
+                .toList(growable: false);
             final matchingCategory = allProducts
                 .where((product) {
                   return _categoryCode == null ||
@@ -339,17 +338,7 @@ class _FashionStoreScreenState extends State<FashionStoreScreen> {
                         itemBuilder: (context, index) => _ProductCard(
                           product: products[index],
                           onTap: () => _openProduct(products[index]),
-                          onTryOn: _supportsTryOn(products[index])
-                              ? () => _openTryOn(products[index])
-                              : null,
                         ),
-                      ),
-                    ),
-                  if (products.any(_supportsTryOn))
-                    SliverToBoxAdapter(
-                      child: _tryOnBanner(
-                        context,
-                        products.firstWhere(_supportsTryOn),
                       ),
                     ),
                   const SliverToBoxAdapter(child: SizedBox(height: 24)),
@@ -458,71 +447,6 @@ class _FashionStoreScreenState extends State<FashionStoreScreen> {
     label,
     style: AppTextStyles.headlineSmall.copyWith(fontWeight: FontWeight.w700),
   );
-
-  Widget _tryOnBanner(BuildContext context, StoreProduct product) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-      child: Material(
-        color: AppColors.surfaceVariant,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => _openTryOn(product),
-          child: SizedBox(
-            height: 106,
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 104,
-                  height: 106,
-                  child: _productImage(product, fit: BoxFit.cover),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Virtual Try-On',
-                        style: AppTextStyles.headlineSmall.copyWith(
-                          color: AppColors.primaryDark,
-                        ),
-                      ),
-                      Text(
-                        'Preview ${product.name} on your photo',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTextStyles.bodySmall.copyWith(
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16),
-                  child: Icon(Icons.chevron_right, color: AppColors.primary),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _openTryOn(StoreProduct product) {
-    Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => FashionTryOnPreviewScreen(product: product),
-      ),
-    );
-  }
-
-  bool _supportsTryOn(StoreProduct product) =>
-      product.categoryCode == StoreProductCategory.readyToWear.code ||
-      product.categoryCode == StoreProductCategory.kidsFashion.code;
 
   String _brandFor(StoreProduct product) => product.brandName.trim().isNotEmpty
       ? product.brandName.trim()
@@ -790,15 +714,10 @@ class _FilterPill extends StatelessWidget {
 }
 
 class _ProductCard extends StatelessWidget {
-  const _ProductCard({
-    required this.product,
-    required this.onTap,
-    this.onTryOn,
-  });
+  const _ProductCard({required this.product, required this.onTap});
 
   final StoreProduct product;
   final VoidCallback onTap;
-  final VoidCallback? onTryOn;
 
   @override
   Widget build(BuildContext context) {
@@ -840,44 +759,6 @@ class _ProductCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (onTryOn != null)
-                    Positioned(
-                      left: 8,
-                      bottom: 8,
-                      child: Material(
-                        color: Colors.white.withValues(alpha: 0.94),
-                        borderRadius: BorderRadius.circular(20),
-                        child: InkWell(
-                          onTap: onTryOn,
-                          borderRadius: BorderRadius.circular(20),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 6,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.face_retouching_natural_outlined,
-                                  size: 14,
-                                  color: AppColors.primary,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  'Virtual Try-On',
-                                  style: AppTextStyles.bodySmall.copyWith(
-                                    color: AppColors.primary,
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
                   if (product.images.length > 1)
                     Positioned(
                       right: 8,
@@ -1001,16 +882,34 @@ class _FashionProductDetailScreenState
     };
   }
 
-  bool get _canTryOn =>
-      widget.product.categoryCode == StoreProductCategory.readyToWear.code ||
-      widget.product.categoryCode == StoreProductCategory.kidsFashion.code;
-
   Future<void> _askPartner() async {
-    final product = widget.product;
     try {
+      final product = await StoreProductService.getProduct(
+        widget.product.productId,
+      );
+      if (!mounted) return;
+      if (product == null ||
+          product.status != 'published' ||
+          !product.visibleInFashionStore) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('This product is no longer available.')),
+        );
+        return;
+      }
+      if (product.fashionStoreOrderMode != 'enquiry') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'The order option changed. Refresh this product and retry.',
+            ),
+          ),
+        );
+        return;
+      }
       final orderId = await OrderService.createMarketplaceInterest(
         shopCategoryId: product.categoryCode,
         title: product.name,
+        listing: product,
         notes:
             'Customer enquiry for ${product.name} '
             '(listing ${product.productId}) from ${product.sellerName}.',
@@ -1038,6 +937,169 @@ class _FashionProductDetailScreenState
     }
   }
 
+  Future<void> _placeDirectOrder() async {
+    StoreProduct? latestProduct;
+    try {
+      latestProduct = await StoreProductService.getProduct(
+        widget.product.productId,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not refresh this product: $error')),
+      );
+      return;
+    }
+    if (!mounted) return;
+    if (latestProduct == null ||
+        latestProduct.status != 'published' ||
+        !latestProduct.allowsDirectOrder) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This product is not available to order.'),
+        ),
+      );
+      return;
+    }
+    if (latestProduct.displayPrice != widget.product.displayPrice) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('The price changed. Reopen this listing to review it.'),
+        ),
+      );
+      return;
+    }
+    final product = latestProduct;
+    if (product.stockQuantity < product.minimumQuantity) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This product is currently out of stock.'),
+        ),
+      );
+      return;
+    }
+
+    var quantity = product.minimumQuantity;
+    String? selectedSize = product.sizes.isEmpty ? null : product.sizes.first;
+    String? selectedColor = product.colors.isEmpty
+        ? null
+        : product.colors.first;
+    final selection = await showDialog<Map<String, Object?>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Place order'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(product.name, style: AppTextStyles.titleMedium),
+              if (product.sizes.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedSize,
+                  decoration: const InputDecoration(labelText: 'Size'),
+                  items: product.sizes
+                      .map(
+                        (value) =>
+                            DropdownMenuItem(value: value, child: Text(value)),
+                      )
+                      .toList(growable: false),
+                  onChanged: (value) =>
+                      setDialogState(() => selectedSize = value),
+                ),
+              ],
+              if (product.colors.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: selectedColor,
+                  decoration: const InputDecoration(labelText: 'Colour'),
+                  items: product.colors
+                      .map(
+                        (value) =>
+                            DropdownMenuItem(value: value, child: Text(value)),
+                      )
+                      .toList(growable: false),
+                  onChanged: (value) =>
+                      setDialogState(() => selectedColor = value),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  const Text('Quantity'),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: quantity > product.minimumQuantity
+                        ? () => setDialogState(() => quantity--)
+                        : null,
+                    icon: const Icon(Icons.remove_circle_outline),
+                  ),
+                  Text('$quantity'),
+                  IconButton(
+                    onPressed: quantity < product.stockQuantity
+                        ? () => setDialogState(() => quantity++)
+                        : null,
+                    icon: const Icon(Icons.add_circle_outline),
+                  ),
+                ],
+              ),
+              Text(
+                'Total ₹${(product.displayPrice * quantity).toStringAsFixed(2)}',
+                style: AppTextStyles.titleMedium.copyWith(
+                  color: AppColors.primary,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, <String, Object?>{
+                'quantity': quantity,
+                'size': selectedSize,
+                'color': selectedColor,
+              }),
+              child: const Text('Place order'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selection == null || !mounted) return;
+
+    try {
+      final orderId = await OrderService.createMarketplaceProductOrder(
+        product: product,
+        quantity: selection['quantity']! as int,
+        size: selection['size'] as String?,
+        color: selection['color'] as String?,
+      );
+      if (!mounted) return;
+      if (orderId == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sign in to place this order.')),
+        );
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Order placed. You can track it in My Orders.'),
+        ),
+      );
+      context.push('/orders');
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not place the order: $error')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final product = widget.product;
@@ -1049,29 +1111,19 @@ class _FashionProductDetailScreenState
         minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
         child: Row(
           children: [
-            if (_canTryOn) ...[
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => Navigator.of(context).push<void>(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          FashionTryOnPreviewScreen(product: product),
-                    ),
-                  ),
-                  icon: const Icon(Icons.face_retouching_natural_outlined),
-                  label: const Text('Try it on me'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(52),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-            ],
             Expanded(
               child: FilledButton.icon(
-                onPressed: _askPartner,
-                icon: const Icon(Icons.chat_outlined),
-                label: const Text('Send enquiry'),
+                onPressed: product.allowsDirectOrder
+                    ? _placeDirectOrder
+                    : _askPartner,
+                icon: Icon(
+                  product.allowsDirectOrder
+                      ? Icons.shopping_bag_outlined
+                      : Icons.chat_outlined,
+                ),
+                label: Text(
+                  product.allowsDirectOrder ? 'Place order' : 'Send enquiry',
+                ),
                 style: FilledButton.styleFrom(
                   minimumSize: const Size.fromHeight(52),
                 ),
@@ -1166,12 +1218,6 @@ class _FashionProductDetailScreenState
           Text('About this product', style: AppTextStyles.titleLarge),
           const SizedBox(height: 6),
           Text(product.description, style: AppTextStyles.bodyMedium),
-          const SizedBox(height: 12),
-          Text(
-            'Multi-angle views show the photos supplied by this partner. '
-            'The try-on preview is a visual guide and does not predict fit.',
-            style: AppTextStyles.bodySmall.copyWith(color: AppColors.textHint),
-          ),
         ],
       ),
     );
@@ -1331,262 +1377,6 @@ class _InfoCard extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class FashionTryOnPreviewScreen extends StatefulWidget {
-  const FashionTryOnPreviewScreen({super.key, required this.product});
-
-  final StoreProduct product;
-
-  @override
-  State<FashionTryOnPreviewScreen> createState() =>
-      _FashionTryOnPreviewScreenState();
-}
-
-class _FashionTryOnPreviewScreenState extends State<FashionTryOnPreviewScreen> {
-  Uint8List? _customerPhoto;
-  Offset _garmentOffset = Offset.zero;
-  double _garmentScale = 0.85;
-  double _opacity = 0.72;
-  bool _picking = false;
-
-  String? get _garmentImage {
-    for (final image in widget.product.images) {
-      if (image.view == 'front') return image.url;
-    }
-    return widget.product.images.isEmpty
-        ? null
-        : widget.product.images.first.url;
-  }
-
-  Future<void> _pickCustomerPhoto() async {
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Wrap(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('Take a photo'),
-              onTap: () => Navigator.pop(context, ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Choose from gallery'),
-              onTap: () => Navigator.pop(context, ImageSource.gallery),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (source == null || !mounted) return;
-    setState(() => _picking = true);
-    try {
-      final image = await ImagePicker().pickImage(
-        source: source,
-        imageQuality: 88,
-        maxWidth: 1800,
-      );
-      if (image != null) {
-        final bytes = await image.readAsBytes();
-        if (mounted) {
-          setState(() {
-            _customerPhoto = bytes;
-            _garmentOffset = Offset.zero;
-          });
-        }
-      }
-    } catch (error) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open that photo: $error')),
-      );
-    } finally {
-      if (mounted) setState(() => _picking = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final garmentImage = _garmentImage;
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(title: const Text('Try it on me')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(
-            'Preview the style on your photo',
-            style: AppTextStyles.headlineSmall,
-          ),
-          const SizedBox(height: 5),
-          Text(
-            'Choose a full-length photo. Drag the garment image to position it, '
-            'then adjust its size and transparency.',
-            style: AppTextStyles.bodySmall.copyWith(color: AppColors.textHint),
-          ),
-          const SizedBox(height: 14),
-          if (_customerPhoto == null)
-            Container(
-              height: 420,
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.divider),
-              ),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.add_a_photo_outlined,
-                      color: AppColors.primary,
-                      size: 44,
-                    ),
-                    const SizedBox(height: 10),
-                    const Text('Add your photo to begin'),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: _picking ? null : _pickCustomerPhoto,
-                      icon: _picking
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.photo_library_outlined),
-                      label: const Text('Choose camera or gallery'),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          else
-            Container(
-              height: 500,
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.divider),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Positioned.fill(
-                    child: Image.memory(_customerPhoto!, fit: BoxFit.cover),
-                  ),
-                  if (garmentImage != null)
-                    Transform.translate(
-                      offset: _garmentOffset,
-                      child: GestureDetector(
-                        onPanUpdate: (details) => setState(() {
-                          _garmentOffset += details.delta;
-                        }),
-                        child: Transform.scale(
-                          scale: _garmentScale,
-                          child: Opacity(
-                            opacity: _opacity,
-                            child: Image.network(
-                              garmentImage,
-                              width: 220,
-                              height: 300,
-                              fit: BoxFit.contain,
-                              errorBuilder: (_, _, _) => const Icon(
-                                Icons.broken_image_outlined,
-                                size: 60,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  Positioned(
-                    right: 10,
-                    top: 10,
-                    child: IconButton.filledTonal(
-                      tooltip: 'Choose another photo',
-                      onPressed: _pickCustomerPhoto,
-                      icon: const Icon(Icons.photo_camera_back_outlined),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (_customerPhoto != null) ...[
-            const SizedBox(height: 14),
-            _PreviewSlider(
-              label: 'Garment size',
-              value: _garmentScale,
-              min: 0.45,
-              max: 1.35,
-              onChanged: (value) => setState(() => _garmentScale = value),
-            ),
-            _PreviewSlider(
-              label: 'Transparency',
-              value: _opacity,
-              min: 0.3,
-              max: 1,
-              onChanged: (value) => setState(() => _opacity = value),
-            ),
-            OutlinedButton.icon(
-              onPressed: () => setState(() {
-                _garmentOffset = Offset.zero;
-                _garmentScale = 0.85;
-                _opacity = 0.72;
-              }),
-              icon: const Icon(Icons.restart_alt_rounded),
-              label: const Text('Reset preview'),
-            ),
-          ],
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.secondary.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Text(
-              'This is a manual visual approximation using your selected '
-              'photo and the partner product image. It is not an AI-generated '
-              'try-on and does not predict fit. Your photo stays on this device.',
-              style: AppTextStyles.bodySmall.copyWith(
-                color: AppColors.textSecondary,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PreviewSlider extends StatelessWidget {
-  const _PreviewSlider({
-    required this.label,
-    required this.value,
-    required this.min,
-    required this.max,
-    required this.onChanged,
-  });
-
-  final String label;
-  final double value;
-  final double min;
-  final double max;
-  final ValueChanged<double> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(width: 98, child: Text(label)),
-        Expanded(
-          child: Slider(value: value, min: min, max: max, onChanged: onChanged),
-        ),
-      ],
     );
   }
 }

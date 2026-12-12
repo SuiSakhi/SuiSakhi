@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 
@@ -70,6 +73,76 @@ class OrderLifecycleService {
   static Future<Map<String, dynamic>> getCustomerOrderPartnerContacts(
     String orderId,
   ) => _call('getCustomerOrderPartnerContacts', {'orderId': orderId});
+
+  static Future<Map<String, dynamic>> saveTailoringOrderInstruction({
+    required String orderId,
+    required String requestId,
+    String? accountId,
+    String? profileId,
+    String? note,
+    Uint8List? audioBytes,
+    int? audioDurationSeconds,
+  }) => _call('saveTailoringOrderInstruction', {
+    'orderId': orderId,
+    'requestId': requestId,
+    if (accountId?.trim().isNotEmpty == true) 'accountId': accountId!.trim(),
+    if (profileId?.trim().isNotEmpty == true) 'profileId': profileId!.trim(),
+    if (note?.trim().isNotEmpty == true) 'note': note!.trim(),
+    if (audioBytes != null) 'audioBase64': base64Encode(audioBytes),
+    'audioDurationSeconds': ?audioDurationSeconds,
+  });
+
+  static Future<void> markTailoringOrderInstructionSeen({
+    required String orderId,
+    required String updateId,
+    String? accountId,
+    String? profileId,
+  }) async {
+    await _call('acknowledgeTailoringOrderInstruction', {
+      'orderId': orderId,
+      'updateId': updateId,
+      if (accountId?.trim().isNotEmpty == true) 'accountId': accountId!.trim(),
+      if (profileId?.trim().isNotEmpty == true) 'profileId': profileId!.trim(),
+    });
+  }
+
+  static Future<Uri> getTailoringOrderInstructionMediaUrl({
+    required String orderId,
+    required String storagePath,
+    required String accountId,
+    required String profileId,
+  }) async {
+    final result = await _call('getTailoringOrderInstructionMediaUrl', {
+      'orderId': orderId,
+      'storagePath': storagePath,
+      'accountId': accountId,
+      'profileId': profileId,
+    });
+    final uri = Uri.tryParse(result['url']?.toString() ?? '');
+    if (uri == null || !uri.hasScheme) {
+      throw StateError('Could not open the authorized instruction recording.');
+    }
+    return uri;
+  }
+
+  static Future<Uri> getTailoringInstructionAudioUrl({
+    required String orderId,
+    required String updateId,
+    String? accountId,
+    String? profileId,
+  }) async {
+    final result = await _call('getTailoringInstructionAudioUrl', {
+      'orderId': orderId,
+      'updateId': updateId,
+      if (accountId?.trim().isNotEmpty == true) 'accountId': accountId!.trim(),
+      if (profileId?.trim().isNotEmpty == true) 'profileId': profileId!.trim(),
+    });
+    final uri = Uri.tryParse(result['url']?.toString() ?? '');
+    if (uri == null || !uri.hasScheme) {
+      throw StateError('Could not open the authorized instruction recording.');
+    }
+    return uri;
+  }
 
   static Future<List<Map<String, dynamic>>> getTailorInboundPickupCandidates({
     required String orderId,
@@ -266,6 +339,7 @@ class OrderLifecycleService {
     String? measurementPartnerProfileId,
     DateTime? appointmentAt,
     String? notes,
+    List<String>? requiredMeasurementCriteria,
   }) async {
     await _call('saveTailorMeasurementPlan', {
       'orderId': orderId,
@@ -279,6 +353,7 @@ class OrderLifecycleService {
       if (appointmentAt != null)
         'appointmentAt': appointmentAt.toUtc().toIso8601String(),
       if (notes?.trim().isNotEmpty == true) 'notes': notes!.trim(),
+      'requiredMeasurementCriteria': ?requiredMeasurementCriteria,
     });
   }
 
@@ -302,24 +377,82 @@ class OrderLifecycleService {
         .toList(growable: false);
   }
 
+  static Future<List<Map<String, dynamic>>>
+  getAdminMeasurementPartnerCandidates(String orderId) async {
+    final result = await _call('getAdminMeasurementPartnerCandidates', {
+      'orderId': orderId,
+    });
+    final rawCandidates = result['candidates'];
+    if (rawCandidates is! List) return const [];
+    return rawCandidates
+        .whereType<Map>()
+        .map((candidate) => Map<String, dynamic>.from(candidate))
+        .toList(growable: false);
+  }
+
+  static Future<void> assignAdminMeasurementPartner({
+    required String orderId,
+    required String accountId,
+    required String profileId,
+  }) async {
+    await _call('assignAdminMeasurementPartner', {
+      'orderId': orderId,
+      'accountId': accountId,
+      'profileId': profileId,
+    });
+  }
+
   static Future<void> setMeasurementPartnerAppointment({
     required String orderId,
     required String accountId,
     required String profileId,
     required DateTime appointmentAt,
     required bool isVideo,
+    String? appointmentWindow,
   }) async {
     final payload = {
       'orderId': orderId,
       'accountId': accountId,
       'profileId': profileId,
       'appointmentAt': appointmentAt.toUtc().toIso8601String(),
+      'appointmentWindow': ?appointmentWindow,
     };
     await _call(
       isVideo
           ? 'scheduleVideoMeasurementAppointment'
           : 'setMeasurementPartnerAppointment',
       payload,
+    );
+  }
+
+  static Future<Map<String, dynamic>> rejectMeasurementPartnerOrder({
+    required String orderId,
+    required String accountId,
+    required String profileId,
+    required String note,
+  }) => _call('rejectMeasurementPartnerOrder', {
+    'orderId': orderId,
+    'accountId': accountId,
+    'profileId': profileId,
+    'note': note,
+  });
+
+  static Future<void> acceptMeasurementPartnerAssignment({
+    required String orderId,
+    required String accountId,
+    required String profileId,
+    required bool isVideo,
+  }) async {
+    await _call(
+      isVideo
+          ? 'scheduleVideoMeasurementAppointment'
+          : 'setMeasurementPartnerAppointment',
+      {
+        'orderId': orderId,
+        'accountId': accountId,
+        'profileId': profileId,
+        'acceptOnly': true,
+      },
     );
   }
 
@@ -431,9 +564,23 @@ class OrderLifecycleService {
     });
   }
 
-  static Future<void> waiveCancellationFee(String orderId) async {
-    await _call('waiveOrderCancellationFee', {'orderId': orderId});
-  }
+  static Future<Map<String, dynamic>> adjustCancellationFee({
+    required String orderId,
+    required double adjustedFeeAmount,
+    required String reason,
+  }) => _call('adjustOrderCancellationFee', {
+    'orderId': orderId,
+    'adjustedFeeAmount': adjustedFeeAmount,
+    'reason': reason,
+  });
+
+  static Future<Map<String, dynamic>> waiveCancellationFee({
+    required String orderId,
+    required String reason,
+  }) => _call('waiveOrderCancellationFee', {
+    'orderId': orderId,
+    'reason': reason,
+  });
 
   static Future<void> resolveWarrantyIssue({
     required String orderId,

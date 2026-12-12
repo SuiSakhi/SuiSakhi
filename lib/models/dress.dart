@@ -78,9 +78,13 @@ class DressOrder {
   final DateTime orderDate;
   final DateTime? deliveryDate;
   final double price;
+  final double? tailorBasePrice;
+  final double tailorAdditionalAmount;
+  final String? tailorAdditionalRemarks;
   final String? fabricDescription;
   final String? designTemplateTitle;
   final String? designImageUrl;
+  final String? designSource;
   final String? designDescription;
   final String? catalogueVersionId;
   final String? catalogueCommercialType;
@@ -109,8 +113,10 @@ class DressOrder {
   final String? measurementPartnerProfileId;
   final String? measurementPartnerName;
   final DateTime? measurementAppointmentAt;
+  final String? measurementAppointmentWindow;
   final String? measurementAppointmentLink;
   final String? measurementNotes;
+  final List<String>? requiredMeasurementCriteria;
   final String? measurementSubmissionStatus;
   final Map<String, String>? measurementSubmittedValues;
   final String? measurementSubmittedUnit;
@@ -131,6 +137,9 @@ class DressOrder {
   final String? outboundHandoverStatus;
   final DateTime? outboundHandoverAssignedAt;
   final DateTime? outboundHandoverAcceptedAt;
+  final DateTime? outboundHandoverHandedOverAt;
+  final String? outboundPickupPartnerName;
+  final String? outboundPickupAddress;
   final String? outboundHandoverPartnerType;
   final String? outboundHandoverPartnerAccountId;
   final String? outboundHandoverPartnerProfileId;
@@ -163,6 +172,10 @@ class DressOrder {
   final double cancellationRefundDue;
   final double cancellationFeeOutstanding;
   final bool cancellationFeeWaived;
+  final String? cancellationRefundStatus;
+  final String? cancelledBy;
+  final String? measurementPartnerRejectionNote;
+  final String? materialReturnStatus;
 
   /// Shared account/profile ownership for new orders. Older documents may omit these.
   final String? customerAccountId;
@@ -224,9 +237,13 @@ class DressOrder {
     required this.orderDate,
     this.deliveryDate,
     required this.price,
+    this.tailorBasePrice,
+    this.tailorAdditionalAmount = 0,
+    this.tailorAdditionalRemarks,
     this.fabricDescription,
     this.designTemplateTitle,
     this.designImageUrl,
+    this.designSource,
     this.designDescription,
     this.catalogueVersionId,
     this.catalogueCommercialType,
@@ -253,8 +270,10 @@ class DressOrder {
     this.measurementPartnerProfileId,
     this.measurementPartnerName,
     this.measurementAppointmentAt,
+    this.measurementAppointmentWindow,
     this.measurementAppointmentLink,
     this.measurementNotes,
+    this.requiredMeasurementCriteria,
     this.measurementSubmissionStatus,
     this.measurementSubmittedValues,
     this.measurementSubmittedUnit,
@@ -275,6 +294,9 @@ class DressOrder {
     this.outboundHandoverStatus,
     this.outboundHandoverAssignedAt,
     this.outboundHandoverAcceptedAt,
+    this.outboundHandoverHandedOverAt,
+    this.outboundPickupPartnerName,
+    this.outboundPickupAddress,
     this.outboundHandoverPartnerType,
     this.outboundHandoverPartnerAccountId,
     this.outboundHandoverPartnerProfileId,
@@ -307,6 +329,10 @@ class DressOrder {
     this.cancellationRefundDue = 0,
     this.cancellationFeeOutstanding = 0,
     this.cancellationFeeWaived = false,
+    this.cancellationRefundStatus,
+    this.cancelledBy,
+    this.measurementPartnerRejectionNote,
+    this.materialReturnStatus,
     this.customerAccountId,
     this.customerProfileId,
     this.deliveryPincode,
@@ -548,10 +574,24 @@ class DressOrder {
       orderDate: (data['orderDate'] as Timestamp?)?.toDate() ?? DateTime.now(),
       deliveryDate: (data['deliveryDate'] as Timestamp?)?.toDate(),
       price: price,
+      tailorBasePrice: (data['tailorBasePrice'] as num?)?.toDouble(),
+      tailorAdditionalAmount:
+          (data['tailorAdditionalAmount'] as num?)?.toDouble() ?? 0,
+      tailorAdditionalRemarks: data['tailorAdditionalRemarks'] as String?,
       fabricDescription: data['fabricDescription'] as String?,
-      designTemplateTitle: data['designTemplateTitle'] as String?,
-      designImageUrl: data['designImageUrl'] as String?,
-      designDescription: data['designDescription'] as String?,
+      designTemplateTitle:
+          (data['designTemplateTitle'] ?? data['designTitle']) as String?,
+      designImageUrl:
+          (data['designImageUrl'] ??
+                  data['designTemplateImageUrl'] ??
+                  data['designImage'])
+              as String?,
+      designSource: data['designSource'] as String?,
+      designDescription:
+          (data['designDescription'] ??
+                  data['designNotes'] ??
+                  data['designBrief'])
+              as String?,
       catalogueVersionId: data['catalogueVersionId'] as String?,
       catalogueCommercialType: data['catalogueCommercialType'] as String?,
       approvedDesignCharge:
@@ -585,8 +625,14 @@ class DressOrder {
       measurementPartnerName: data['measurementPartnerName'] as String?,
       measurementAppointmentAt: (data['measurementAppointmentAt'] as Timestamp?)
           ?.toDate(),
+      measurementAppointmentWindow:
+          data['measurementAppointmentWindow'] as String?,
       measurementAppointmentLink: data['measurementAppointmentLink'] as String?,
       measurementNotes: data['measurementNotes'] as String?,
+      requiredMeasurementCriteria:
+          (data['requiredMeasurementCriteria'] as List<dynamic>?)
+              ?.map((value) => value.toString())
+              .toList(growable: false),
       measurementSubmissionStatus:
           data['measurementSubmissionStatus'] as String?,
       measurementSubmittedValues: _stringMapFromFirestore(
@@ -621,6 +667,10 @@ class DressOrder {
           (data['outboundHandoverAssignedAt'] as Timestamp?)?.toDate(),
       outboundHandoverAcceptedAt:
           (data['outboundHandoverAcceptedAt'] as Timestamp?)?.toDate(),
+      outboundHandoverHandedOverAt:
+          (data['outboundHandoverHandedOverAt'] as Timestamp?)?.toDate(),
+      outboundPickupPartnerName: data['outboundPickupPartnerName'] as String?,
+      outboundPickupAddress: data['outboundPickupAddress'] as String?,
       outboundHandoverPartnerType:
           data['outboundHandoverPartnerType'] as String?,
       outboundHandoverPartnerAccountId:
@@ -664,6 +714,11 @@ class DressOrder {
       cancellationFeeOutstanding:
           (data['cancellationFeeOutstanding'] as num?)?.toDouble() ?? 0,
       cancellationFeeWaived: data['cancellationFeeWaived'] as bool? ?? false,
+      cancellationRefundStatus: data['cancellationRefundStatus'] as String?,
+      cancelledBy: data['cancelledBy'] as String?,
+      measurementPartnerRejectionNote:
+          data['measurementPartnerRejectionNote'] as String?,
+      materialReturnStatus: data['materialReturnStatus'] as String?,
       customerAccountId: data['customerAccountId'] as String?,
       customerProfileId: data['customerProfileId'] as String?,
       deliveryPincode: data['deliveryPincode'] as String?,

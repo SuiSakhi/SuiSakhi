@@ -3,6 +3,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/prd_catalog.dart';
+import '../models/store_product.dart';
 
 /// Creates customer-facing orders in Firestore (`orders` collection).
 class OrderService {
@@ -313,13 +314,15 @@ class OrderService {
     required String shopCategoryId,
     required String title,
     String? notes,
+    StoreProduct? listing,
   }) async {
     final uid = _uid;
     if (uid == null) return null;
 
     final ownershipFields = await _customerOwnershipFields(uid);
 
-    final ref = await _db.collection('orders').add({
+    final ref = _db.collection('orders').doc();
+    final order = <String, dynamic>{
       'customerId': uid,
       ...ownershipFields,
       'dressType': 'Shop — $title',
@@ -334,8 +337,137 @@ class OrderService {
       'orderModuleType': OrderModuleType.marketplace.name,
       'marketplaceCategoryId': shopCategoryId,
       if (notes != null && notes.isNotEmpty) 'notes': notes,
-    });
+      if (listing != null) ...{
+        'marketplaceEnquiryProductId': listing.productId,
+        'marketplacePartnerAccountId': listing.partnerAccountId,
+        'marketplacePartnerProfileId': listing.partnerProfileId,
+        'marketplacePartnerName': listing.sellerName,
+      },
+    };
+    if (listing == null) {
+      await ref.set(order);
+    } else {
+      await _db.runTransaction((transaction) async {
+        final productRef = _db
+            .collection('store_products')
+            .doc(listing.productId);
+        final productSnapshot = await transaction.get(productRef);
+        final current = productSnapshot.data();
+        if (current == null ||
+            current['status'] != 'published' ||
+            current['fashionStoreEnabled'] == false ||
+            (current['fashionStoreOrderMode'] ?? 'enquiry') != 'enquiry') {
+          throw StateError('This product is no longer accepting enquiries.');
+        }
+        transaction.set(ref, order);
+      });
+    }
     await _ensureOrderTrackingId(ref.id);
     return ref.id;
+  }
+
+  /// Places a Fashion Store product order using the current published listing.
+  /// Marketplace fulfilment remains in the existing pending-order flow.
+  static Future<String?> createMarketplaceProductOrder({
+    required StoreProduct product,
+    required int quantity,
+    String? size,
+    String? color,
+  }) async {
+    final uid = _uid;
+    if (uid == null) return null;
+    if (quantity < product.minimumQuantity ||
+        quantity > product.stockQuantity) {
+      throw StateError('The selected quantity is no longer available.');
+    }
+    final ownershipFields = await _customerOwnershipFields(uid);
+    final orderRef = _db.collection('orders').doc();
+    var total = 0.0;
+
+    await _db.runTransaction((transaction) async {
+      final productRef = _db
+          .collection('store_products')
+          .doc(product.productId);
+      final productSnapshot = await transaction.get(productRef);
+      final latest = productSnapshot.data();
+      if (latest == null ||
+          latest['status'] != 'published' ||
+          latest['fashionStoreEnabled'] == false ||
+          latest['fashionStoreOrderMode'] != 'direct_order') {
+        throw StateError('This product is no longer available to order.');
+      }
+
+      final stock = latest['stockQuantity'] is num
+          ? (latest['stockQuantity'] as num).toInt()
+          : 0;
+      final minimum = latest['minimumQuantity'] is num
+          ? (latest['minimumQuantity'] as num).toInt()
+          : 1;
+      final sizes = (latest['sizes'] as List<dynamic>? ?? const [])
+          .map((value) => value.toString())
+          .toSet();
+      final colors = (latest['colors'] as List<dynamic>? ?? const [])
+          .map((value) => value.toString())
+          .toSet();
+      if (quantity < minimum ||
+          quantity > stock ||
+          (size != null && !sizes.contains(size)) ||
+          (color != null && !colors.contains(color))) {
+        throw StateError('The selected option is no longer available.');
+      }
+
+      final listedPrice = latest['discountPriceInr'] is num
+          ? (latest['discountPriceInr'] as num).toDouble()
+          : latest['priceInr'] is num
+          ? (latest['priceInr'] as num).toDouble()
+          : 0.0;
+      if (listedPrice <= 0) {
+        throw StateError('The product price is unavailable.');
+      }
+      if (listedPrice != product.displayPrice) {
+        throw StateError(
+          'The listed price changed. Please review the current price and retry.',
+        );
+      }
+      total = listedPrice * quantity;
+      transaction.update(productRef, {
+        'stockQuantity': stock - quantity,
+        'lastMarketplaceOrderId': orderRef.id,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      transaction.set(orderRef, {
+        'customerId': uid,
+        ...ownershipFields,
+        'dressType': 'Fashion Store — ${latest['name'] ?? product.name}',
+        'tailorName': (latest['sellerName'] ?? product.sellerName).toString(),
+        'status': 'pending',
+        'orderDate': FieldValue.serverTimestamp(),
+        'price': total,
+        'paymentStatus': 'unpaid',
+        'advancePercent': 0,
+        'advanceAmount': 0,
+        'balanceAmount': total,
+        'orderModuleType': OrderModuleType.marketplace.name,
+        'marketplaceCategoryId':
+            (latest['categoryCode'] ?? product.categoryCode).toString(),
+        'marketplaceDirectOrder': true,
+        'marketplaceProductId': product.productId,
+        'marketplaceProductName': (latest['name'] ?? product.name).toString(),
+        'marketplacePartnerAccountId':
+            (latest['partnerAccountId'] ?? product.partnerAccountId).toString(),
+        'marketplacePartnerProfileId':
+            (latest['partnerProfileId'] ?? product.partnerProfileId).toString(),
+        'marketplacePartnerName': (latest['sellerName'] ?? product.sellerName)
+            .toString(),
+        'marketplaceQuantity': quantity,
+        'marketplaceUnitPrice': listedPrice,
+        'marketplaceUnit': (latest['unit'] ?? product.unit).toString(),
+        'marketplaceSize': size,
+        'marketplaceColor': color,
+        'marketplaceOrderStatus': 'pending_partner_confirmation',
+      });
+    });
+    await _ensureOrderTrackingId(orderRef.id);
+    return orderRef.id;
   }
 }

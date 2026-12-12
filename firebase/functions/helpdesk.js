@@ -1,6 +1,7 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const {getDefaultStorageBucket} = require("./storage_bucket");
+const {snapshotDocs, mergeSnapshotDocs} = require("./helpdesk_order_events");
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
@@ -620,8 +621,12 @@ exports.updateCustomerServiceRequest = functions.https.onCall(async (data, conte
 
 function orderSummary(snapshot, orderType) {
   const data = snapshot.data() || {};
+  const isProductionTailoring = orderType === "tailoring" &&
+    data.orderModuleType === "coreTailoring" && data.assignmentVersion === "v1";
   const isQuickCare = data.orderModuleType === "quickFix";
-  const timestamp = orderType === "garment_care" ? data.createdAt : data.orderDate || data.createdAt;
+  const timestamp = orderType === "garment_care" ? data.createdAt :
+    data.orderDate || data.createdAt || data.assignmentRequestedAt ||
+    data.requestedAt || data.submittedAt;
   const itemCount = Number(data.itemCount || data.packageCount || 0);
   const serviceGroup = String(data.serviceGroupCode || "")
       .replace(/[_-]+/g, " ").trim()
@@ -631,7 +636,7 @@ function orderSummary(snapshot, orderType) {
         .filter(Boolean).join(" · ")
     : orderType === "tailoring" ? "Tailoring order"
       : orderType === "measurements" ? "Measurement request" : "Customer order";
-  const rawStatus = isQuickCare
+  let rawStatus = isQuickCare
     ? data.quickCareWorkflowStatus || data.status || "Status unavailable"
     : orderType === "garment_care"
       ? data.statusProjection || data.workflowStatus || data.status ||
@@ -639,11 +644,27 @@ function orderSummary(snapshot, orderType) {
         "Status unavailable"
       : data.status || data.orderStatus || data.estimateStatus ||
         data.statusProjection || data.pricingState || "Status unavailable";
+  // A production order is not complete when a partner is merely assigned.
+  // Older clients could leave the generic status as `delivered`; use the
+  // explicit outbound handover state as the completion source of truth.
+  if (isProductionTailoring) {
+    const outboundStatus = String(data.outboundHandoverStatus || "");
+    const actuallyDelivered = outboundStatus === "delivered" || Boolean(data.deliveredAt);
+    if (actuallyDelivered) {
+      rawStatus = "delivered";
+    } else if (["delivered", "completed"].includes(String(rawStatus).toLowerCase())) {
+      const inboundStatus = String(data.inboundPickupStatus || "");
+      rawStatus = outboundStatus === "in_transit" ? "outForDelivery" :
+        outboundStatus === "assigned" ? "readyForPickup" :
+        inboundStatus === "receivedAtTailor" ? "atTailor" :
+        inboundStatus === "collectedFromCustomer" ? "pickedUp" : "pending";
+    }
+  }
   const displayStatus = String(rawStatus)
       .replace(/([a-z])([A-Z])/g, "$1 $2")
       .replace(/[_-]+/g, " ")
       .replace(/\b\w/g, (letter) => letter.toUpperCase());
-  const workflowStatus = isQuickCare
+  const workflowStatus = isProductionTailoring ? rawStatus : isQuickCare
     ? data.quickCareWorkflowStatus || data.status || displayStatus
     : data.workflowStatus || data.statusProjection || data.orderStatus || displayStatus;
   return {
@@ -657,10 +678,34 @@ function orderSummary(snapshot, orderType) {
     needsRouting: orderNeedsRouting(data),
     workflowStatus,
     assignmentStatus: data.quickCareAssignmentStatus || data.assignmentStatus || "",
-    orderStatus: data.status || data.orderStatus || data.statusProjection || "",
+    assignmentVersion: data.assignmentVersion || "",
+    orderStatus: isProductionTailoring ? rawStatus :
+      data.status || data.orderStatus || data.statusProjection || "",
     measurementStatus: data.measurementStatus || "",
     measurementSubmissionStatus: data.measurementSubmissionStatus || "",
+    inboundPickupStatus: data.inboundPickupStatus || "",
+    inboundPickupPartnerType: data.inboundPickupPartnerType || "",
+    inboundPickupPartnerAccountId: data.inboundPickupPartnerAccountId || "",
+    inboundPickupPartnerProfileId: data.inboundPickupPartnerProfileId || "",
+    inboundPickupPartnerName: data.inboundPickupPartnerName || "",
+    outboundHandoverStatus: data.outboundHandoverStatus || "",
+    outboundHandoverHandedOverAt: clean(data.outboundHandoverHandedOverAt || null),
+    outboundHandoverPartnerType: data.outboundHandoverPartnerType || "",
+    outboundHandoverPartnerAccountId: data.outboundHandoverPartnerAccountId || "",
+    outboundHandoverPartnerProfileId: data.outboundHandoverPartnerProfileId || "",
+    outboundHandoverPartnerName: data.outboundHandoverPartnerName || "",
+    deliveredAt: clean(data.deliveredAt || null),
+    measurementPartnerAccountId: data.measurementPartnerAccountId || "",
+    measurementPartnerProfileId: data.measurementPartnerProfileId || "",
+    measurementPartnerName: data.measurementPartnerName || "",
+    deliveryPartnerAccountId: data.deliveryPartnerAccountId || "",
+    deliveryPartnerProfileId: data.deliveryPartnerProfileId || "",
+    deliveryPartnerName: data.deliveryPartnerName || "",
     paymentStatus: data.paymentStatus || "",
+    cancellationRefundDue: Number(data.cancellationRefundDue || 0),
+    cancellationRefundStatus: data.cancellationRefundStatus || "",
+    cancelledBy: data.cancelledBy || "",
+    measurementPartnerRejectionNote: data.measurementPartnerRejectionNote || "",
     servicePincode: orderServicePincode(data),
     deliveryAddress: serviceAddressText(data.deliveryAddress) ||
       serviceAddressText(data.serviceAddress) ||
@@ -671,13 +716,115 @@ function orderSummary(snapshot, orderType) {
     assignedPartnerName: data.assignedTailorName || data.measurementPartnerName ||
       data.quickCareAssignedPartnerName ||
       data.assignedQuickCarePartnerName || data.assignedPartnerName || "",
-    orderStage: data.orderStatus || data.statusProjection || data.workflowStatus || data.status || "",
+    orderStage: isProductionTailoring ? rawStatus :
+      data.orderStatus || data.statusProjection || data.workflowStatus || data.status || "",
     total: Number(data.totalAmount || data.price || data.grandTotal || 0),
+    amountPaid: Number(data.amountPaid || 0),
+    advanceAmount: Number(data.advanceAmount || 0),
+    balanceAmount: Number(data.balanceAmount || Math.max(0,
+      Number(data.price || data.totalAmount || data.grandTotal || 0) -
+      Number(data.amountPaid || 0))),
     createdAt: clean(timestamp),
     summary: data.orderModuleType === "quickFix"
       ? (data.quickCareTitle || data.title || data.serviceName || data.dressType || "Quick Care booking")
       : (data.orderTitle || data.garmentCareTitle || data.serviceName ||
         data.dressType || data.title || fallbackSummary),
+  };
+}
+
+async function tailoringRoutingSummary(order, state, {includeCandidates = false} = {}) {
+  const assignmentStatus = String(state.status || order.assignmentStatus || "");
+  const activeCandidate = state.activeCandidate && typeof state.activeCandidate === "object"
+    ? state.activeCandidate : {};
+  const assignedTailor = state.assignedTailor && typeof state.assignedTailor === "object"
+    ? state.assignedTailor : {};
+  const isOffered = assignmentStatus === "offered";
+  const accountId = String(isOffered
+    ? activeCandidate.accountId || ""
+    : order.assignedTailorAccountId || assignedTailor.accountId || "");
+  const profileId = String(isOffered
+    ? activeCandidate.profileId || ""
+    : order.assignedTailorProfileId || assignedTailor.profileId || "");
+  let profile = {};
+  if (accountId && profileId) {
+    const profileSnapshot = await db.collection("accounts").doc(accountId)
+        .collection("profiles").doc(profileId).get();
+    if (profileSnapshot.exists) profile = profileSnapshot.data() || {};
+  }
+
+  const resolvePartnerName = async (storedName, partnerAccountId, partnerProfileId) => {
+    if (storedName) return String(storedName);
+    if (!partnerAccountId || !partnerProfileId) return "";
+    const snapshot = await db.collection("accounts").doc(String(partnerAccountId))
+        .collection("profiles").doc(String(partnerProfileId)).get();
+    if (!snapshot.exists) return "";
+    const partner = snapshot.data() || {};
+    return String(partner.businessName || partner.displayName || partner.name || partner.shopName || "");
+  };
+  const [measurementPartnerName, pickupPartnerName, deliveryPartnerName] = await Promise.all([
+    resolvePartnerName(
+        order.measurementPartnerName,
+        order.measurementPartnerAccountId,
+        order.measurementPartnerProfileId,
+    ),
+    resolvePartnerName(
+        order.inboundPickupPartnerName,
+        order.inboundPickupPartnerAccountId,
+        order.inboundPickupPartnerProfileId,
+    ),
+    resolvePartnerName(
+        order.outboundHandoverPartnerName || order.deliveryPartnerName,
+        order.outboundHandoverPartnerAccountId || order.deliveryPartnerAccountId,
+        order.outboundHandoverPartnerProfileId || order.deliveryPartnerProfileId,
+    ),
+  ]);
+
+  let offer = null;
+  const currentOfferId = String(state.currentOfferId || "");
+  if (isOffered && accountId && profileId && currentOfferId) {
+    const offerSnapshot = await db.collection("accounts").doc(accountId)
+        .collection("profiles").doc(profileId)
+        .collection("order_offers").doc(currentOfferId).get();
+    if (offerSnapshot.exists) {
+      const offerData = offerSnapshot.data() || {};
+      offer = {
+        status: String(offerData.status || ""),
+        expiresAt: clean(offerData.expiresAt || null),
+      };
+    }
+  }
+
+  let candidates = [];
+  if (includeCandidates && Array.isArray(state.candidates)) {
+    candidates = await Promise.all(state.candidates.map(async (candidate, index) => {
+      const candidateAccountId = String(candidate && candidate.accountId || "");
+      const candidateProfileId = String(candidate && candidate.profileId || "");
+      if (!candidateAccountId || !candidateProfileId) return null;
+      const candidateSnapshot = await db.collection("accounts").doc(candidateAccountId)
+          .collection("profiles").doc(candidateProfileId).get();
+      const candidateProfile = candidateSnapshot.exists ? candidateSnapshot.data() || {} : {};
+      const isActiveCandidate = candidateAccountId === String(activeCandidate.accountId || "") &&
+        candidateProfileId === String(activeCandidate.profileId || "");
+      return {
+        name: String(candidateProfile.businessName || candidateProfile.displayName ||
+          candidateProfile.name || candidateProfile.shopName || "Partner name unavailable"),
+        status: isActiveCandidate && assignmentStatus === "offered" ? "offered" : "available",
+        position: index + 1,
+      };
+    }));
+    candidates = candidates.filter(Boolean);
+  }
+
+  return {
+    assignmentStatus,
+    routedPartnerType: accountId ? "tailor" : "",
+    routedPartnerName: String(profile.businessName || profile.displayName || profile.name || profile.shopName ||
+      order.assignedTailorName || order.tailorName || assignedTailor.displayName || ""),
+    measurementPartnerName,
+    pickupPartnerName,
+    deliveryPartnerName,
+    currentOffer: offer,
+    ...(includeCandidates ? {candidates} : {}),
   };
 }
 
@@ -948,6 +1095,9 @@ async function loadAdminPartnerManagement() {
       approvalStatus: String(data.approvalStatus || "unknown"),
       kycStatus: String(data.kycStatus || "unknown"),
       isActive,
+      fashionStoreEnabled: data.fashionStoreEnabled !== false,
+      fashionStoreOrderMode: data.fashionStoreOrderMode === "direct_order" ?
+        "direct_order" : "enquiry",
       isAvailable: schedule.available,
       availabilityTracked: schedule.availabilityTracked,
       availabilityStatus: String(data.availabilityStatus || ""),
@@ -985,6 +1135,53 @@ async function loadAdminPartnerManagement() {
     truncated: profileSnapshot.size >= 1500 || ordersSnapshot.size >= 2500 ||
       careOrdersSnapshot.size >= 1500 || jobsSnapshot.size >= 2500 || shipmentsSnapshot.size >= 2000,
   };
+}
+
+async function updateFashionStorePartnerSettings(data, context) {
+  await requireAdmin(context);
+  const accountId = String(data && data.accountId || "").trim();
+  const profileId = String(data && data.profileId || "").trim();
+  const enabled = data && data.fashionStoreEnabled;
+  const orderMode = String(data && data.fashionStoreOrderMode || "").trim();
+  if (!accountId || !profileId || typeof enabled !== "boolean" ||
+      !["enquiry", "direct_order"].includes(orderMode)) {
+    fail("invalid-argument", "A Partner, visibility choice, and valid Fashion Store order mode are required.");
+  }
+
+  const profileRef = db.collection("accounts").doc(accountId)
+      .collection("profiles").doc(profileId);
+  const profileSnapshot = await profileRef.get();
+  if (!profileSnapshot.exists) fail("not-found", "The Partner profile could not be found.");
+  if (!["brand", "boutique"].includes(String(profileSnapshot.get("partnerType") || ""))) {
+    fail("failed-precondition", "Fashion Store controls are available only for Brand and Boutique Partners.");
+  }
+
+  const productsSnapshot = await db.collection("store_products")
+      .where("partnerAccountId", "==", accountId)
+      .where("partnerProfileId", "==", profileId)
+      .get();
+  const settings = {
+    fashionStoreEnabled: enabled,
+    fashionStoreOrderMode: orderMode,
+  };
+  await profileRef.set({
+    ...settings,
+    fashionStorePolicyUpdatedAt: FieldValue.serverTimestamp(),
+    fashionStorePolicyUpdatedByUid: context.auth.uid,
+  }, {merge: true});
+
+  const productDocs = productsSnapshot.docs;
+  for (let offset = 0; offset < productDocs.length; offset += 450) {
+    const batch = db.batch();
+    for (const product of productDocs.slice(offset, offset + 450)) {
+      batch.update(product.ref, {
+        ...settings,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+  return {ok: true, ...settings, updatedProducts: productDocs.length};
 }
 
 function normalizedLookupPhone(value) {
@@ -1238,13 +1435,28 @@ exports.listHelpdeskOrders = functions.runWith({invoker: "public"})
     await requireAdmin(context);
     return loadAdminPartnerManagement();
   }
+  if (action === "updateFashionStorePartnerSettings") {
+    return updateFashionStorePartnerSettings(data, context);
+  }
   const limit = Math.max(1, Math.min(500, Number(data && data.limit) || 250));
-  const [ordersSnapshot, careSnapshot] = await Promise.all([
+  const [ordersByDate, ordersByCreatedAt, careSnapshot] = await Promise.all([
     db.collection("orders").orderBy("orderDate", "desc").limit(limit * 2).get(),
+    db.collection("orders").orderBy("createdAt", "desc").limit(limit * 2).get(),
     db.collection("garment_care_orders").orderBy("createdAt", "desc").limit(limit).get(),
   ]);
-  const orders = ordersSnapshot.docs.map((snapshot) =>
-    orderSummary(snapshot, classifyOrder(snapshot.data() || {})));
+  const orderDocuments = new Map();
+  for (const snapshot of [...ordersByDate.docs, ...ordersByCreatedAt.docs]) {
+    orderDocuments.set(snapshot.id, snapshot);
+  }
+  const orders = await Promise.all([...orderDocuments.values()].map(async (snapshot) => {
+    const rawOrder = snapshot.data() || {};
+    const summary = orderSummary(snapshot, classifyOrder(rawOrder));
+    if (rawOrder.orderModuleType === "coreTailoring" && rawOrder.assignmentVersion === "v1") {
+      const stateSnapshot = await db.collection("order_assignment_state").doc(snapshot.id).get();
+      Object.assign(summary, await tailoringRoutingSummary(rawOrder, stateSnapshot.data() || {}));
+    }
+    return summary;
+  }));
   const careOrders = careSnapshot.docs.map((snapshot) =>
     orderSummary(snapshot, "garment_care"));
   const response = {orders: [...orders, ...careOrders]
@@ -1268,27 +1480,76 @@ exports.getHelpdeskOrderDetails = functions.https.onCall(async (data, context) =
     const orderRef = db.collection("garment_care_orders").doc(orderId);
     const orderSnapshot = await orderRef.get();
     if (!orderSnapshot.exists) fail("not-found", "Garment Care order not found.");
-    const [items, groups, events, jobs, shipments, invoices, custody] = await Promise.all([
-      orderRef.collection("items").get(),
-      orderRef.collection("delivery_groups").get(),
-      orderRef.collection("events").orderBy("occurredAt", "desc").limit(100).get(),
-      db.collection("garment_care_service_jobs").where("orderId", "==", orderId).get(),
-      db.collection("garment_care_shipments").where("orderId", "==", orderId).get(),
-      db.collection("garment_care_invoices").where("orderId", "==", orderId).get(),
-      db.collection("garment_care_custody_events").where("orderId", "==", orderId).get(),
+    const unavailableSections = [];
+    const optionalSnapshot = async (section, query) => {
+      try {
+        const snapshot = await query.get();
+        if (snapshot && Array.isArray(snapshot.docs)) return snapshot;
+        unavailableSections.push(section);
+        functions.logger.warn("Helpdesk Garment Care query returned no document list", {
+          orderId,
+          section,
+        });
+        return {docs: []};
+      } catch (error) {
+        unavailableSections.push(section);
+        functions.logger.warn("Helpdesk Garment Care detail section could not be loaded", {
+          orderId,
+          section,
+          message: error && error.message ? error.message : String(error),
+        });
+        return {docs: []};
+      }
+    };
+    const [items, groups, eventsByOccurredAt, eventsByAt, jobs, shipments, invoices, custody] = await Promise.all([
+      optionalSnapshot("items", orderRef.collection("items")),
+      optionalSnapshot("delivery_groups", orderRef.collection("delivery_groups")),
+      optionalSnapshot("events_occurredAt", orderRef.collection("events").orderBy("occurredAt", "desc").limit(100)),
+      optionalSnapshot("events_at", orderRef.collection("events").orderBy("at", "desc").limit(100)),
+      optionalSnapshot("service_jobs", db.collection("garment_care_service_jobs").where("orderId", "==", orderId)),
+      optionalSnapshot("shipments", db.collection("garment_care_shipments").where("orderId", "==", orderId)),
+      optionalSnapshot("invoices", db.collection("garment_care_invoices").where("orderId", "==", orderId)),
+      optionalSnapshot("custody_events", db.collection("garment_care_custody_events").where("orderId", "==", orderId)),
     ]);
-    const customer = await loadCustomerDetails(orderSnapshot.data() || {});
+    const events = mergeSnapshotDocs(eventsByOccurredAt, eventsByAt)
+      .map(docData)
+      .sort((a, b) => millis(b.occurredAt || b.at || b.createdAt) - millis(a.occurredAt || a.at || a.createdAt))
+      .slice(0, 100);
+    const serviceJobHistory = (await Promise.all(snapshotDocs(jobs).map(async (job) => {
+      const history = await optionalSnapshot(
+        `service_job_events:${job.id}`,
+        job.ref.collection("events").orderBy("at", "desc").limit(50),
+      );
+      return snapshotDocs(history).map((event) => ({
+        jobId: job.id,
+        serviceName: job.get("serviceName") || job.get("serviceId") || "Care service",
+        displayName: job.get("displayName") || job.get("itemTypeCode") || "Garment",
+        ...docData(event),
+      }));
+    }))).flat().sort((a, b) => millis(b.at || b.createdAt) - millis(a.at || a.createdAt)).slice(0, 200);
+    let customer = {user: null, account: null, profile: null};
+    try {
+      customer = await loadCustomerDetails(orderSnapshot.data() || {});
+    } catch (error) {
+      unavailableSections.push("customer");
+      functions.logger.warn("Helpdesk Garment Care customer details could not be loaded", {
+        orderId,
+        message: error && error.message ? error.message : String(error),
+      });
+    }
     return {
       orderType,
       order: docData(orderSnapshot),
       customer,
-      items: items.docs.map(docData),
-      deliveryGroups: groups.docs.map(docData),
-      serviceJobs: jobs.docs.map(docData),
-      shipments: shipments.docs.map(docData),
-      invoices: invoices.docs.map(docData),
-      custodyEvents: custody.docs.map(docData),
-      events: events.docs.map(docData),
+      unavailableSections,
+      items: snapshotDocs(items).map(docData),
+      deliveryGroups: snapshotDocs(groups).map(docData),
+      serviceJobs: snapshotDocs(jobs).map(docData),
+      serviceJobHistory,
+      shipments: snapshotDocs(shipments).map(docData),
+      invoices: snapshotDocs(invoices).map(docData),
+      custodyEvents: snapshotDocs(custody).map(docData),
+      events,
       canCancel: false,
       cancelReason: "Garment Care cancellation must be reviewed against its service jobs, custody and payment records.",
     };
@@ -1306,6 +1567,9 @@ exports.getHelpdeskOrderDetails = functions.https.onCall(async (data, context) =
   ]);
   const customer = await loadCustomerDetails(order);
   const orderData = docData(orderSnapshot);
+  const routing = actualType === "tailoring" && order.assignmentVersion === "v1"
+    ? await tailoringRoutingSummary(order, docData(assignmentState) || {}, {includeCandidates: true})
+    : null;
   if (orderType === "quick_care") {
     const serviceIds = Array.isArray(order.quickFixServiceIds)
       ? order.quickFixServiceIds.map((value) => String(value).toLowerCase())
@@ -1328,7 +1592,7 @@ exports.getHelpdeskOrderDetails = functions.https.onCall(async (data, context) =
     order: orderData,
     customer,
     events: events.docs.map(docData),
-    assignmentState: docData(assignmentState),
+    ...(routing ? {routing} : {}),
     canCancel: cancellation.allowed,
     cancelReason: cancellation.reason,
   };

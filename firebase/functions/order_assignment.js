@@ -1,6 +1,20 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const crypto = require("crypto");
+const {getDefaultStorageBucket} = require("./storage_bucket");
+const {
+  findTailoringOrderInstructionMedia,
+  isCurrentTailoringOfferRecipient,
+  isAssignedTailoringMediaRecipient,
+} = require("./order_instruction_media");
+const {
+  canBeginTailoringStitching,
+  canReopenTailoringMeasurement,
+  canSubmitTailoringInstruction,
+  calculateCoreTailoringCancellation,
+  isActiveCoreTailoringOrder,
+  measurementPartnerCanCollectInboundPickup,
+} = require("./core_tailoring_policy");
 
 const db = admin.firestore();
 const SERVER_TIMESTAMP = admin.firestore.FieldValue.serverTimestamp();
@@ -162,9 +176,9 @@ function measurementPartnerSupportsMethod(profile, method) {
 
 function measurementCriteriaForOrder(order) {
   // Keep this catalogue aligned with the 22 numbered measurements in the
-  // SuiSakhi Universal Women's Measurement Chart. Order-specific selections
-  // can identify the garment type, but the Partner can leave every field blank.
-  return [
+  // SuiSakhi Universal Women's Measurement Chart. Older orders without a
+  // Tailor selection continue to request the full chart.
+  const chart = [
     "01 · Neck (circumference)",
     "02 · Over Bust (upper bust)",
     "03 · Bust (full bust)",
@@ -188,6 +202,9 @@ function measurementCriteriaForOrder(order) {
     "21 · Mid Back (under bust line)",
     "22 · Waist Back",
   ];
+  const selected = Array.isArray(order.requiredMeasurementCriteria) ?
+    Array.from(new Set(order.requiredMeasurementCriteria.map(text).filter((item) => chart.includes(item)))) : [];
+  return selected.length > 0 ? selected : chart;
 }
 
 function measurementHistoryEntry(order, reason) {
@@ -234,6 +251,7 @@ function archiveMeasurementPartnerSubmission(transaction, order, orderId, accoun
     deliveryPincode: normalizedPincode(order.deliveryPincode || deliveryLocation.pincode || order.pincode),
     measurementMethod: text(order.measurementMethod),
     measurementAppointmentAt: order.measurementAppointmentAt || null,
+    measurementAppointmentWindow: text(order.measurementAppointmentWindow),
     measurementNotes: text(order.measurementNotes),
     measurementCriteria: measurementCriteriaForOrder(order),
     measurementSubmittedValues: measurement.submittedValues || {},
@@ -281,6 +299,10 @@ function tailorCanFulfill(profile, direction) {
   return direction === "inbound" ? workshop.pickupAvailable === true : workshop.deliveryAvailable === true;
 }
 
+function tailorCanBeAssigned(profile, direction) {
+  return profile.availabilityStatus === "available" && tailorCanFulfill(profile, direction);
+}
+
 function measurementPartnerCanFulfill(profile, direction, order) {
   if (!profileIsApprovedMeasurementPartner(profile) || !profileServesOrderPin(profile, "measurementPartner", order)) {
     return false;
@@ -299,9 +321,18 @@ function measurementPartnerCanFulfill(profile, direction, order) {
   return (direction === "inbound" ? inboundCodes : outboundCodes).some((code) => codes.includes(code));
 }
 
-function deliveryPartnerCanFulfill(profile, direction, order) {
+function measurementPartnerCanHandleDelivery(profile, direction, order, requireOnline = true) {
+  const operational = asMap(measurementPartnerDetails(profile).operational);
+  const deliveryAvailable = profile.measurementDeliveryAvailabilityStatus === "available" ||
+    operational.deliveryAvailableForOrders === true;
+  return (!requireOnline || deliveryAvailable) && profileIsApprovedMeasurementPartner(profile) &&
+    (profileServesOrderPin(profile, "measurementPartner", order) ||
+      measurementPartnerCoversOrder(profile, order));
+}
+
+function deliveryPartnerCanFulfill(profile, direction, order, requireOnline = true) {
   if (!profileIsApprovedDeliveryPartner(profile) ||
-      profile.availabilityStatus === "unavailable" ||
+      (requireOnline && profile.availabilityStatus !== "available") ||
       !profileServesOrderPin(profile, "deliveryPartner", order)) {
     return false;
   }
@@ -343,11 +374,11 @@ async function outboundHandoverCandidates(order) {
   const candidates = (await Promise.all([
     ...tailors.docs.map(async (snapshot) => {
       const profile = snapshot.data() || {};
-      if (!tailorCanFulfill(profile, "outbound") || !profileCoversOrder(profile, order)) return null;
+      if (!tailorCanBeAssigned(profile, "outbound") || !profileCoversOrder(profile, order)) return null;
       return profileAdminSummary(snapshot);
     }),
     ...measurementPartners.docs.map(async (snapshot) => {
-      if (!measurementPartnerCanFulfill(snapshot.data() || {}, "outbound", order)) return null;
+      if (!measurementPartnerCanHandleDelivery(snapshot.data() || {}, "outbound", order)) return null;
       return profileAdminSummary(snapshot);
     }),
     ...deliveryPartners.docs.map(async (snapshot) => {
@@ -370,14 +401,32 @@ async function outboundHandoverCandidates(order) {
 
 function outboundPartnerCanFulfill(partnerType, profile, order) {
   return partnerType === "tailor" ?
-    tailorCanFulfill(profile, "outbound") && profileCoversOrder(profile, order) :
-    partnerType === "measurementPartner" ? measurementPartnerCanFulfill(profile, "outbound", order) :
+    tailorCanBeAssigned(profile, "outbound") && profileCoversOrder(profile, order) :
+    partnerType === "measurementPartner" ? measurementPartnerCanHandleDelivery(profile, "outbound", order) :
     partnerType === "deliveryPartner" ? deliveryPartnerCanFulfill(profile, "outbound", order) : false;
 }
 
 async function findFulfillmentPartner(order, direction) {
   const declinedKeys = new Set(Array.isArray(order[direction === "inbound" ? "inboundPickupDeclinedPartnerKeys" : "outboundHandoverDeclinedPartnerKeys"]) ?
     order[direction === "inbound" ? "inboundPickupDeclinedPartnerKeys" : "outboundHandoverDeclinedPartnerKeys"].map(text) : []);
+  // The Measurement Partner owns the Customer-to-Tailor pickup by default.
+  // Wait for an explicit Measurement assignment, and only use a Delivery
+  // Partner after that assigned Measurement Partner declines the pickup.
+  if (direction === "inbound") {
+    const measurementAccountId = text(order.measurementPartnerAccountId);
+    const measurementProfileId = text(order.measurementPartnerProfileId);
+    const measurementWasDeclined = Boolean(measurementAccountId && measurementProfileId &&
+      declinedKeys.has(profileKey(measurementAccountId, measurementProfileId)));
+    if (measurementAccountId && measurementProfileId && !measurementWasDeclined) {
+      const ref = db.collection("accounts").doc(measurementAccountId)
+          .collection("profiles").doc(measurementProfileId);
+      const snapshot = await ref.get();
+      if (snapshot.exists && measurementPartnerCanHandleDelivery(snapshot.data() || {}, "inbound", order)) {
+        return {accountId: measurementAccountId, profileId: measurementProfileId, partnerType: "measurementPartner"};
+      }
+    }
+    if (!measurementWasDeclined) return null;
+  }
   // On the return leg, prefer the partner who collected the garment when that
   // same profile is still approved, serves the order PIN, and can deliver.
   // If not, keep measurement and garment logistics with the same Partner,
@@ -393,8 +442,8 @@ async function findFulfillmentPartner(order, direction) {
       const profile = snapshot.exists ? snapshot.data() || {} : {};
       const partnerType = text(order.inboundPickupPartnerType) || text(profile.partnerType);
       const eligible = partnerType === "tailor" ?
-        tailorCanFulfill(profile, direction) && profileCoversOrder(profile, order) :
-        partnerType === "measurementPartner" ? measurementPartnerCanFulfill(profile, direction, order) :
+        tailorCanBeAssigned(profile, direction) && profileCoversOrder(profile, order) :
+        partnerType === "measurementPartner" ? measurementPartnerCanHandleDelivery(profile, direction, order) :
         partnerType === "deliveryPartner" ? deliveryPartnerCanFulfill(profile, direction, order) : false;
       if (snapshot.exists && eligible) {
         return {accountId: pickupAccountId, profileId: pickupProfileId, partnerType};
@@ -408,7 +457,7 @@ async function findFulfillmentPartner(order, direction) {
     const ref = db.collection("accounts").doc(measurementAccountId).collection("profiles").doc(measurementProfileId);
     const snapshot = await ref.get();
     if (!declinedKeys.has(profileKey(measurementAccountId, measurementProfileId)) && snapshot.exists &&
-        measurementPartnerCanFulfill(snapshot.data() || {}, direction, order)) {
+        measurementPartnerCanHandleDelivery(snapshot.data() || {}, direction, order)) {
       return {accountId: measurementAccountId, profileId: measurementProfileId, partnerType: "measurementPartner"};
     }
   }
@@ -428,11 +477,11 @@ async function findFulfillmentPartner(order, direction) {
     }
   }
 
-  if (tailorAccountId && tailorProfileId) {
+  if (direction !== "inbound" && tailorAccountId && tailorProfileId) {
     const ref = db.collection("accounts").doc(tailorAccountId).collection("profiles").doc(tailorProfileId);
     const snapshot = await ref.get();
     if (!declinedKeys.has(profileKey(tailorAccountId, tailorProfileId)) && snapshot.exists &&
-        tailorCanFulfill(snapshot.data() || {}, direction) && profileCoversOrder(snapshot.data() || {}, order)) {
+        tailorCanBeAssigned(snapshot.data() || {}, direction) && profileCoversOrder(snapshot.data() || {}, order)) {
       return {accountId: tailorAccountId, profileId: tailorProfileId, partnerType: "tailor"};
     }
   }
@@ -506,6 +555,32 @@ async function assignInboundFulfillment(orderId) {
   return partner;
 }
 
+async function tailorPickupLocationForOrder(order) {
+  const accountId = text(order.assignedTailorAccountId);
+  const profileId = text(order.assignedTailorProfileId);
+  if (!accountId || !profileId) return {name: text(order.assignedTailorName || order.tailorName), address: ""};
+  const snapshot = await db.collection("accounts").doc(accountId)
+      .collection("profiles").doc(profileId).get();
+  if (!snapshot.exists) return {name: text(order.assignedTailorName || order.tailorName), address: ""};
+  const profile = snapshot.data() || {};
+  const partnerData = asMap(profile.partnerData);
+  const tailor = partnerTailorData(profile);
+  const workshop = asMap(tailor.workshopDetails || partnerData.workshopDetails);
+  const address = asMap(workshop.businessAddress || workshop.address || profile.businessAddress || profile.address);
+  const parts = [
+    address.addressLine1 || workshop.addressLine1 || profile.addressLine1,
+    address.addressLine2 || workshop.addressLine2,
+    address.locality || workshop.locality,
+    address.city || address.cityName || workshop.city || workshop.cityName,
+    address.state || address.stateName || workshop.state || workshop.stateName,
+    address.pincode || workshop.pincode,
+  ].map(text).filter(Boolean);
+  return {
+    name: text(profile.businessName || profile.displayName || profile.name || profile.shopName || order.assignedTailorName || "Tailor"),
+    address: parts.join(", "),
+  };
+}
+
 async function assignOutboundFulfillment(orderId) {
   const orderRef = db.collection("orders").doc(orderId);
   const snapshot = await orderRef.get();
@@ -533,6 +608,7 @@ async function assignOutboundFulfillment(orderId) {
       text(existingPinSnapshot.get("pinHash"))) {
     return partner;
   }
+  const pickupLocation = await tailorPickupLocationForOrder(order);
   const deliveryPin = newDeliveryPin();
   await db.runTransaction(async (transaction) => {
     const current = await transaction.get(orderRef);
@@ -549,6 +625,8 @@ async function assignOutboundFulfillment(orderId) {
       outboundHandoverPartnerAccountId: partner.accountId,
       outboundHandoverPartnerProfileId: partner.profileId,
       outboundHandoverAssignedAt: SERVER_TIMESTAMP,
+      outboundPickupPartnerName: pickupLocation.name,
+      outboundPickupAddress: pickupLocation.address,
       deliveryPartnerAccountId: partner.accountId,
       deliveryPartnerProfileId: partner.profileId,
       deliveryPartnerType: partner.partnerType,
@@ -806,6 +884,19 @@ async function requireConfiguredAdmin(context) {
   if (!await isConfiguredAdmin(context)) {
     throw new functions.https.HttpsError("permission-denied", "Configured Admin access is required.");
   }
+}
+
+async function requireConfiguredRoutingAgent(context) {
+  if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
+  if (await isConfiguredAdmin(context)) return "admin";
+  const supportSnapshot = await db.doc("config/support").get();
+  const supportUids = supportSnapshot.get("supportUids");
+  const supportPhones = supportSnapshot.get("supportPhones");
+  const isSupport = (Array.isArray(supportUids) && supportUids.includes(context.auth.uid)) ||
+    (typeof context.auth.token.phone_number === "string" && Array.isArray(supportPhones) &&
+      supportPhones.includes(context.auth.token.phone_number));
+  if (isSupport) return "helpdesk";
+  throw new functions.https.HttpsError("permission-denied", "Configured Admin or Helpdesk access is required.");
 }
 
 async function priorityOrderFor(order) {
@@ -1066,11 +1157,18 @@ async function dispatchNextOffer(orderId) {
         status: "offered",
         dressType: text(currentOrderData.dressType),
         orderPrice: Number(currentOrderData.price || 0),
+        orderDate: currentOrderData.orderDate || currentOrderData.assignmentRequestedAt || null,
         deliveryPincode: normalizedPincode(currentOrderData.deliveryPincode || asMap(currentOrderData.deliveryLocation).pincode || currentOrderData.pincode),
-        designTemplateTitle: text(currentOrderData.designTemplateTitle),
-        designImageUrl: text(currentOrderData.designImageUrl),
+        designTemplateTitle: text(currentOrderData.designTemplateTitle || currentOrderData.designTitle),
+        designImageUrl: text(currentOrderData.designImageUrl || currentOrderData.designTemplateImageUrl || currentOrderData.designImage),
+        designSource: text(currentOrderData.designSource),
+        designDescription: text(currentOrderData.designDescription || currentOrderData.designNotes || currentOrderData.designBrief),
+        customerFabricAssets: asMap(currentOrderData.customerFabricAssets),
         fabricChoice: text(currentOrderData.fabricChoice),
         fabricDescription: text(currentOrderData.fabricDescription),
+        notes: text(currentOrderData.notes || currentOrderData.customerNotes),
+        instructionMedia: Array.isArray(currentOrderData.instructionMedia) ?
+          currentOrderData.instructionMedia.filter((item) => item && typeof item === "object") : [],
         createdAt: SERVER_TIMESTAMP,
         expiresAt: admin.firestore.Timestamp.fromDate(expiresAt),
       };
@@ -1086,6 +1184,7 @@ async function dispatchNextOffer(orderId) {
         status: "offered",
         currentOfferId: offerId,
         activeCandidate: {accountId, profileId},
+        customerUid: text(currentOrderData.customerId || currentOrderData.customerUid),
         candidates: matching.map(({accountId: candidateAccountId, profileId: candidateProfileId}) => ({accountId: candidateAccountId, profileId: candidateProfileId})),
         attempts: admin.firestore.FieldValue.increment(1),
         adminQueueReason: null,
@@ -1173,6 +1272,7 @@ async function initializeAssignment(orderId, order) {
   const reason = missingOrderData || (matching.length === 0 ? "no_tailor_in_coverage" : null);
   await stateRef.create({
     orderId,
+    customerUid: text(order.customerId || order.customerUid),
     status,
     candidates: matching.map(({accountId, profileId}) => ({accountId, profileId})),
     attemptedCandidateKeys: [],
@@ -1195,6 +1295,130 @@ async function initializeAssignment(orderId, order) {
     reason,
   });
   if (status === "searching") await dispatchNextOffer(orderId);
+}
+
+function stitchingNormalizedCode(value) {
+  return text(value).trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function stitchingDressTypeCode(value) {
+  const normalized = stitchingNormalizedCode(value);
+  const aliases = {
+    lehenga: "lehenga_choli",
+    trouserpant: "palazzo_pant",
+    toptunic: "top_tunic",
+  };
+  if (aliases[normalized]) return aliases[normalized];
+  return text(value).trim().toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+function stitchingOccasionCode(value) {
+  const normalized = stitchingNormalizedCode(value);
+  const known = new Set([
+    "dailywear", "officewear", "casualouting", "festivewear", "partywear",
+    "weddingguest", "bridalheavyoccasion", "traditionalreligious",
+    "maternitycomfortwear", "other",
+  ]);
+  if (normalized === "weddingbridal") return "bridalHeavyOccasion";
+  if (!normalized) return "";
+  return known.has(normalized) ? text(value).trim() : "other";
+}
+
+function stitchingFabricCode(value) {
+  const normalized = stitchingNormalizedCode(value);
+  const codes = {
+    cotton: "cotton",
+    silk: "silk",
+    georgette: "georgette",
+    chiffon: "chiffon",
+    linen: "linen",
+    velvet: "velvet",
+    organza: "organza",
+    rayonviscose: "rayon_viscose",
+    crepe: "crepe",
+    satin: "satin",
+    nettulle: "net_tulle",
+    brocade: "brocade",
+    denim: "denim",
+    leather: "leather",
+    rexinefauxleather: "rexine_faux_leather",
+    suede: "suede",
+    fur: "fur",
+    polyesterblend: "polyester_blend",
+    woolblend: "wool_blend",
+    other: "other",
+  };
+  if (!normalized) return "";
+  return codes[normalized] || "other";
+}
+
+function stitchingPremiumAmount(rawPremiums, code, base) {
+  if (!code || !rawPremiums || typeof rawPremiums !== "object") return 0;
+  const premium = rawPremiums[code];
+  if (!premium || premium.active === false) return 0;
+  const value = Number(premium.value);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return premium.type === "percent" ? base * value / 100 : value;
+}
+
+async function publishedStitchingQuote(order) {
+  const dressType = text(order && order.dressType);
+  const requestedRateId = dressType.replaceAll("/", "_");
+  let rateSnapshot = requestedRateId
+      ? await db.collection("rates").doc(requestedRateId).get()
+      : null;
+  const isConfigured = (snapshot) => {
+    if (!snapshot || !snapshot.exists) return false;
+    const rate = snapshot.data() || {};
+    const base = Number(rate.basePrice);
+    return Number.isFinite(base) && base > 0 &&
+      (rate.customerPriceOverride !== true || Number(rate.customerPrice) > 0);
+  };
+  if (!isConfigured(rateSnapshot)) {
+    rateSnapshot = await db.collection("rates").doc("Other").get();
+  }
+  if (!isConfigured(rateSnapshot)) return null;
+
+  const rate = rateSnapshot.data() || {};
+  const base = Number(rate.basePrice);
+  const policySnapshot = await db.doc("config/stitchingPricing").get();
+  const policy = policySnapshot.exists ? policySnapshot.data() || {} : {};
+  const occasionCode = stitchingOccasionCode(order && order.occasionCategory);
+  const fabricCode = stitchingFabricCode(order && order.fabricChoice);
+  const occasionPremium = stitchingPremiumAmount(
+      policy.occasionPremiums, occasionCode, base);
+  const fabricPremium = stitchingPremiumAmount(
+      policy.fabricPremiums, fabricCode, base);
+  const dressFabricKey = `${stitchingDressTypeCode(dressType)}__${fabricCode}`;
+  const comboPremium = policy.dressFabricPremiums &&
+      typeof policy.dressFabricPremiums === "object"
+      ? policy.dressFabricPremiums[dressFabricKey]
+      : null;
+  const selectedFabricPremium = comboPremium && comboPremium.active !== false
+      ? stitchingPremiumAmount(policy.dressFabricPremiums, dressFabricKey, base)
+      : fabricPremium;
+  const combinedPremium = occasionPremium + selectedFabricPremium;
+  let customerCharge;
+  if (rate.customerPriceOverride === true) {
+    customerCharge = Number(rate.customerPrice) + combinedPremium;
+  } else if (combinedPremium === 0 && Number(rate.customerPrice) > 0) {
+    customerCharge = Number(rate.customerPrice);
+  } else {
+    const adjustedPartnerRate = base + combinedPremium;
+    const platformPercent = Number(policy.platformPercent ?? 15);
+    const taxPercent = Number(policy.taxPercent ?? 6);
+    const deliveryFee = Number(policy.deliveryFee ?? 0);
+    const measurementFee = Number(policy.measurementFee ?? 0);
+    const otherFee = Number(policy.otherFee ?? 0);
+    customerCharge = adjustedPartnerRate + adjustedPartnerRate *
+      (platformPercent + taxPercent) / 100 + deliveryFee + measurementFee + otherFee;
+  }
+  if (!Number.isFinite(customerCharge) || customerCharge <= 0) return null;
+  return {
+    baseCharge: base,
+    customerCharge: money(customerCharge),
+  };
 }
 
 async function validateCatalogueOrderQuote(order) {
@@ -1223,13 +1447,8 @@ async function validateCatalogueOrderQuote(order) {
   const submittedCharge = Number(order.approvedDesignCharge);
   const total = Number(order.price);
   const baseCharge = Number(order.stitchingBaseCharge);
-  const rateDocId = text(order.dressType).replaceAll("/", "_");
-  const rateSnapshot = rateDocId
-      ? await db.collection("rates").doc(rateDocId).get()
-      : null;
-  const canonicalBaseCharge = rateSnapshot && rateSnapshot.exists
-      ? Number(rateSnapshot.get("basePrice"))
-      : 350;
+  const stitchingQuote = await publishedStitchingQuote(order);
+  if (!stitchingQuote) return "stitching_rate_unavailable";
   if (!Number.isFinite(canonicalCharge) || canonicalCharge < 0 ||
       (commercialType !== "free" && canonicalCharge <= 0)) {
     return "catalogue_approved_price_missing";
@@ -1239,13 +1458,12 @@ async function validateCatalogueOrderQuote(order) {
       Math.round(submittedCharge * 100) !== Math.round(canonicalCharge * 100)) {
     return "catalogue_approved_price_mismatch";
   }
-  if (!Number.isFinite(canonicalBaseCharge) || canonicalBaseCharge < 0 ||
-      Math.round(baseCharge * 100) !== Math.round(canonicalBaseCharge * 100)) {
+  if (Math.round(baseCharge * 100) !== Math.round(stitchingQuote.baseCharge * 100)) {
     return "stitching_base_rate_mismatch";
   }
-  if (!Number.isFinite(total) || total < canonicalCharge ||
-      !Number.isFinite(baseCharge) || baseCharge < 0 ||
-      Math.round(total * 100) !== Math.round((canonicalBaseCharge + canonicalCharge) * 100)) {
+  const expectedTotal = money(stitchingQuote.customerCharge + canonicalCharge);
+  if (!Number.isFinite(total) || !Number.isFinite(baseCharge) || baseCharge < 0 ||
+      Math.round(total * 100) !== Math.round(expectedTotal * 100)) {
     return "order_total_does_not_match_quote_snapshot";
   }
   return null;
@@ -1382,7 +1600,7 @@ async function getAdminOrderRoutingQueue(data, context) {
       occasionCategory: text(order.occasionCategory || order.occasion),
       fit: text(order.fit),
       price: Number(order.price || 0),
-      orderDate: dateMillis(order.orderDate || order.assignmentRequestedAt),
+      orderDate: dateMillis(order.orderDate || order.assignmentRequestedAt || order.createdAt),
       assignmentStatus: text(order.assignmentStatus || "searching"),
       adminQueueReason: text(order.adminQueueReason),
       paymentStatus: text(order.paymentStatus),
@@ -1392,6 +1610,7 @@ async function getAdminOrderRoutingQueue(data, context) {
       measurementSubmissionStatus: text(order.measurementSubmissionStatus),
       measurementMethod: text(order.measurementMethod),
       measurementAppointmentAt: dateMillis(order.measurementAppointmentAt),
+      measurementAppointmentWindow: text(order.measurementAppointmentWindow),
       measurementAppointmentLink: text(order.measurementAppointmentLink),
       measurementNotes: text(order.measurementNotes),
       measurementPartner,
@@ -1410,6 +1629,9 @@ async function getAdminOrderRoutingQueue(data, context) {
       outboundHandoverStatus: text(order.outboundHandoverStatus),
       outboundHandoverAssignedAt: dateMillis(order.outboundHandoverAssignedAt),
       outboundHandoverAcceptedAt: dateMillis(order.outboundHandoverAcceptedAt),
+      outboundHandoverHandedOverAt: dateMillis(order.outboundHandoverHandedOverAt),
+      outboundPickupPartnerName: text(order.outboundPickupPartnerName),
+      outboundPickupAddress: text(order.outboundPickupAddress),
       outboundHandoverDeliveredAt: dateMillis(order.outboundHandoverDeliveredAt),
       outboundHandoverPartnerType: text(order.outboundHandoverPartnerType),
       outboundHandoverPartner,
@@ -1496,7 +1718,7 @@ async function getAdminOrderRoutingCandidates(data, context) {
 }
 
 async function getAdminInboundPickupCandidates(data, context) {
-  await requireConfiguredAdmin(context);
+  await requireConfiguredRoutingAgent(context);
   const orderId = text(data && data.orderId);
   if (!orderId) throw new functions.https.HttpsError("invalid-argument", "An order is required.");
   const orderSnapshot = await db.collection("orders").doc(orderId).get();
@@ -1509,26 +1731,46 @@ async function getAdminInboundPickupCandidates(data, context) {
 }
 
 async function inboundPickupCandidates(order) {
-  const [tailors, measurementPartners, deliveryPartners] = await Promise.all([
-    db.collectionGroup("profiles").where("partnerType", "==", "tailor").get(),
+  const [measurementPartners, deliveryPartners] = await Promise.all([
     db.collectionGroup("profiles").where("partnerType", "==", "measurementPartner").get(),
     db.collectionGroup("profiles").where("partnerType", "==", "deliveryPartner").get(),
   ]);
-  const candidates = (await Promise.all([
-    ...tailors.docs.map(async (snapshot) => {
-      const profile = snapshot.data() || {};
-      if (!tailorCanFulfill(profile, "inbound") || !profileCoversOrder(profile, order)) return null;
-      return profileAdminSummary(snapshot);
-    }),
+  const eligible = (await Promise.all([
     ...measurementPartners.docs.map(async (snapshot) => {
-      if (!measurementPartnerCanFulfill(snapshot.data() || {}, "inbound", order)) return null;
+      if (!measurementPartnerCanHandleDelivery(snapshot.data() || {}, "inbound", order)) return null;
       return profileAdminSummary(snapshot);
     }),
     ...deliveryPartners.docs.map(async (snapshot) => {
       if (!deliveryPartnerCanFulfill(snapshot.data() || {}, "inbound", order)) return null;
       return profileAdminSummary(snapshot);
     }),
-  ])).filter(Boolean).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  ])).filter(Boolean);
+  // When one phone/account has both roles, route the Customer pickup through
+  // the Measurement Partner profile so the assignment appears in that workspace.
+  const measurementAccounts = new Set(eligible
+      .filter((candidate) => candidate.partnerType === "measurementPartner")
+      .map((candidate) => candidate.accountId));
+  const measurementPhones = new Set(eligible
+      .filter((candidate) => candidate.partnerType === "measurementPartner")
+      .map((candidate) => normalizedContactNumber(candidate.contactPhone))
+      .filter(Boolean));
+  const candidates = eligible.filter((candidate) => {
+    if (!["measurementPartner", "deliveryPartner"].includes(candidate.partnerType)) return false;
+    if (candidate.partnerType === "measurementPartner") return true;
+    const phone = normalizedContactNumber(candidate.contactPhone);
+    return !measurementAccounts.has(candidate.accountId) && !measurementPhones.has(phone);
+  });
+  const assignedMeasurementKey = profileKey(
+    order.measurementPartnerAccountId,
+    order.measurementPartnerProfileId,
+  );
+  candidates.sort((left, right) => {
+    const rank = (candidate) =>
+      candidate.partnerType === "measurementPartner" &&
+        profileKey(candidate.accountId, candidate.profileId) === assignedMeasurementKey ? 0 :
+      candidate.partnerType === "measurementPartner" ? 1 : 2;
+    return rank(left) - rank(right) || left.displayName.localeCompare(right.displayName);
+  });
   return candidates;
 }
 
@@ -1562,7 +1804,7 @@ async function getTailorInboundPickupCandidates(data, context) {
 }
 
 async function assignInboundPickupPartner(data, context) {
-  await requireConfiguredAdmin(context);
+  const actor = await requireConfiguredRoutingAgent(context);
   const orderId = text(data && data.orderId);
   const accountId = text(data && data.accountId);
   const profileId = text(data && data.profileId);
@@ -1570,8 +1812,8 @@ async function assignInboundPickupPartner(data, context) {
   if (!orderId || !accountId || !profileId) {
     throw new functions.https.HttpsError("invalid-argument", "Order and pickup Partner profile are required.");
   }
-  if (!["tailor", "measurementPartner", "deliveryPartner"].includes(partnerType)) {
-    throw new functions.https.HttpsError("invalid-argument", "Choose a valid pickup Partner type.");
+  if (!["measurementPartner", "deliveryPartner"].includes(partnerType)) {
+    throw new functions.https.HttpsError("invalid-argument", "Choose a Measurement or Delivery Partner for Customer pickup.");
   }
   const orderRef = db.collection("orders").doc(orderId);
   const profileRef = db.collection("accounts").doc(accountId).collection("profiles").doc(profileId);
@@ -1585,9 +1827,8 @@ async function assignInboundPickupPartner(data, context) {
     }
     const order = orderSnapshot.data() || {};
     const profile = profileSnapshot.data() || {};
-    const eligible = partnerType === "tailor" ?
-      tailorCanFulfill(profile, "inbound") && profileCoversOrder(profile, order) :
-      partnerType === "measurementPartner" ? measurementPartnerCanFulfill(profile, "inbound", order) :
+    const eligible = partnerType === "measurementPartner" ?
+      measurementPartnerCanHandleDelivery(profile, "inbound", order) :
       deliveryPartnerCanFulfill(profile, "inbound", order);
     if (!profileSnapshot.exists || profile.partnerType !== partnerType || !eligible) {
       throw new functions.https.HttpsError("failed-precondition", "Choose an active, approved Partner that can collect pickup in this order's PIN.");
@@ -1607,7 +1848,7 @@ async function assignInboundPickupPartner(data, context) {
       inboundPickupAssignedBy: context.auth.uid,
       updatedAt: SERVER_TIMESTAMP,
     });
-    transaction.set(eventRefFor(orderId), eventData("inbound_pickup_assigned", "admin", {
+    transaction.set(eventRefFor(orderId), eventData("inbound_pickup_assigned", actor, {
       accountId, profileId, partnerType,
     }));
   });
@@ -1623,8 +1864,8 @@ async function assignTailorInboundPickupPartner(data, context) {
   const profileId = text(data && data.profileId);
   const partnerType = text(data && data.partnerType);
   if (!orderId || !tailorAccountId || !tailorProfileId || !accountId || !profileId ||
-      !["tailor", "measurementPartner", "deliveryPartner"].includes(partnerType)) {
-    throw new functions.https.HttpsError("invalid-argument", "Order and pickup Partner profile are required.");
+      !["measurementPartner", "deliveryPartner"].includes(partnerType)) {
+    throw new functions.https.HttpsError("invalid-argument", "Choose a Measurement or Delivery Partner for Customer pickup.");
   }
   const tailorAccountRef = db.collection("accounts").doc(tailorAccountId);
   const tailorProfileRef = tailorAccountRef.collection("profiles").doc(tailorProfileId);
@@ -1652,9 +1893,8 @@ async function assignTailorInboundPickupPartner(data, context) {
       throw new functions.https.HttpsError("failed-precondition", "This order is not available for pickup assignment.");
     }
     const profile = profileSnapshot.data() || {};
-    const eligible = partnerType === "tailor" ?
-      tailorCanFulfill(profile, "inbound") && profileCoversOrder(profile, order) :
-      partnerType === "measurementPartner" ? measurementPartnerCanFulfill(profile, "inbound", order) :
+    const eligible = partnerType === "measurementPartner" ?
+      measurementPartnerCanHandleDelivery(profile, "inbound", order) :
       deliveryPartnerCanFulfill(profile, "inbound", order);
     if (!profileSnapshot.exists || profile.partnerType !== partnerType || !eligible) {
       throw new functions.https.HttpsError("failed-precondition", "Choose an active, approved Partner that can collect pickup in this order's PIN.");
@@ -1676,7 +1916,7 @@ async function assignTailorInboundPickupPartner(data, context) {
 }
 
 async function getAdminOutboundHandoverCandidates(data, context) {
-  await requireConfiguredAdmin(context);
+  await requireConfiguredRoutingAgent(context);
   const orderId = text(data && data.orderId);
   if (!orderId) throw new functions.https.HttpsError("invalid-argument", "An order is required.");
   const orderSnapshot = await db.collection("orders").doc(orderId).get();
@@ -1721,7 +1961,7 @@ async function getTailorOutboundHandoverCandidates(data, context) {
 }
 
 async function assignOutboundHandoverPartner(data, context, actor) {
-  if (actor === "admin") await requireConfiguredAdmin(context);
+  if (actor === "admin" || actor === "helpdesk") actor = await requireConfiguredRoutingAgent(context);
   else if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
   const orderId = text(data && data.orderId);
   const accountId = text(data && data.accountId);
@@ -1739,6 +1979,9 @@ async function assignOutboundHandoverPartner(data, context, actor) {
   const tailorAccountRef = actor === "tailor" ? db.collection("accounts").doc(tailorAccountId) : null;
   const assignedTailorProfileRef = actor === "tailor" ?
     tailorAccountRef.collection("profiles").doc(tailorProfileId) : null;
+  const initialOrderSnapshot = await orderRef.get();
+  const pickupLocation = initialOrderSnapshot.exists ?
+    await tailorPickupLocationForOrder(initialOrderSnapshot.data() || {}) : {name: "", address: ""};
   const deliveryPin = newDeliveryPin();
   await db.runTransaction(async (transaction) => {
     const reads = [transaction.get(orderRef), transaction.get(targetProfileRef)];
@@ -1775,6 +2018,8 @@ async function assignOutboundHandoverPartner(data, context, actor) {
       outboundHandoverPartnerAccountId: accountId,
       outboundHandoverPartnerProfileId: profileId,
       outboundHandoverAssignedAt: SERVER_TIMESTAMP,
+      outboundPickupPartnerName: pickupLocation.name,
+      outboundPickupAddress: pickupLocation.address,
       deliveryPartnerAccountId: accountId,
       deliveryPartnerProfileId: profileId,
       deliveryPartnerType: partnerType,
@@ -1979,11 +2224,18 @@ async function sendAdminTailorOffer(data, context) {
       status: "offered",
       dressType: text(order.dressType),
       orderPrice: Number(order.price || 0),
+      orderDate: order.orderDate || order.assignmentRequestedAt || null,
       deliveryPincode: normalizedPincode(order.deliveryPincode || asMap(order.deliveryLocation).pincode || order.pincode),
-      designTemplateTitle: text(order.designTemplateTitle),
-      designImageUrl: text(order.designImageUrl),
+      designTemplateTitle: text(order.designTemplateTitle || order.designTitle),
+      designImageUrl: text(order.designImageUrl || order.designTemplateImageUrl || order.designImage),
+      designSource: text(order.designSource),
+      designDescription: text(order.designDescription || order.designNotes || order.designBrief),
+      customerFabricAssets: asMap(order.customerFabricAssets),
       fabricChoice: text(order.fabricChoice),
       fabricDescription: text(order.fabricDescription),
+      notes: text(order.notes || order.customerNotes),
+      instructionMedia: Array.isArray(order.instructionMedia) ?
+        order.instructionMedia.filter((item) => item && typeof item === "object") : [],
       createdAt: SERVER_TIMESTAMP,
       expiresAt: admin.firestore.Timestamp.fromDate(expiresAt),
     });
@@ -1994,6 +2246,7 @@ async function sendAdminTailorOffer(data, context) {
       status: "offered",
       currentOfferId: offerId,
       activeCandidate: {accountId, profileId},
+      customerUid: text(order.customerId || order.customerUid),
       attempts: stateExisted ? admin.firestore.FieldValue.increment(1) : attempt,
       attemptedCandidateKeys,
       manualRoutingOverride: manualOverride,
@@ -2095,10 +2348,20 @@ async function handleTailorResponse(data, context) {
   const dispatchHours = await dispatchConfig();
   const expectedReadyAtMillis = Number(data && data.expectedReadyAtMillis);
   const expectedReadyAt = new Date(expectedReadyAtMillis);
+  const tailorAdditionalAmount = Number(data && data.tailorAdditionalAmount || 0);
+  const tailorAdditionalRemarks = text(data && data.tailorAdditionalRemarks);
   if (decision === "accept" && (!Number.isFinite(expectedReadyAtMillis) ||
       expectedReadyAt.getTime() <= now.getTime() ||
       expectedReadyAt.getTime() > now.getTime() + 366 * 24 * 60 * 60 * 1000)) {
     throw new functions.https.HttpsError("invalid-argument", "Choose an expected completion date within the next year before accepting.");
+  }
+  if (decision === "accept" && (!Number.isFinite(tailorAdditionalAmount) ||
+      tailorAdditionalAmount < 0 || tailorAdditionalAmount > 1000000 ||
+      tailorAdditionalRemarks.length > 500)) {
+    throw new functions.https.HttpsError("invalid-argument", "The Tailor response is invalid.");
+  }
+  if (decision === "accept" && tailorAdditionalAmount > 0 && !tailorAdditionalRemarks) {
+    throw new functions.https.HttpsError("invalid-argument", "Add a reason for the Tailor's additional charge.");
   }
   let shouldDispatch = false;
   let responseStatus = decision === "accept" ? "accepted" : "declined";
@@ -2165,6 +2428,8 @@ async function handleTailorResponse(data, context) {
     }
     const price = Number(order.price || 0);
     if (price <= 0) throw new functions.https.HttpsError("failed-precondition", "The order does not have an agreed price yet.");
+    const additionalAmount = money(tailorAdditionalAmount);
+    const totalPrice = money(price + additionalAmount);
     const customerDeadline = customerDecisionDeadline(now, dispatchHours);
     transaction.update(offerRef, {status: "accepted", respondedAt: SERVER_TIMESTAMP, updatedAt: SERVER_TIMESTAMP});
     transaction.update(stateRef, {status: "awaiting_customer_decision", currentOfferId: null, activeCandidate: null, assignedTailor: {accountId, profileId}, updatedAt: SERVER_TIMESTAMP});
@@ -2179,14 +2444,22 @@ async function handleTailorResponse(data, context) {
       customerDecisionExpiresAt: admin.firestore.Timestamp.fromDate(customerDeadline),
       paymentStatus: "pending_payment",
       advancePercent: 50,
-      advanceAmount: price * 0.5,
-      balanceAmount: price * 0.5,
+      tailorBasePrice: price,
+      tailorAdditionalAmount: additionalAmount,
+      tailorAdditionalRemarks: additionalAmount > 0 ? tailorAdditionalRemarks : null,
+      price: totalPrice,
+      advanceAmount: money(totalPrice * 0.5),
+      balanceAmount: money(totalPrice * 0.5),
       expectedReadyAt: admin.firestore.Timestamp.fromDate(expectedReadyAt),
       updatedAt: SERVER_TIMESTAMP,
     });
     transaction.set(eventRefFor(orderId), eventData("tailor_accepted_customer_decision_opened", "tailor", {
       accountId,
       profileId,
+      tailorBasePrice: price,
+      tailorAdditionalAmount: additionalAmount,
+      tailorAdditionalRemarks: additionalAmount > 0 ? tailorAdditionalRemarks : null,
+      totalPrice,
       customerDecisionExpiresAt: admin.firestore.Timestamp.fromDate(customerDeadline),
       expectedReadyAt: admin.firestore.Timestamp.fromDate(expectedReadyAt),
     }));
@@ -2342,15 +2615,20 @@ async function cancelCoreTailoringOrder(data, context) {
     }
 
     const policy = policySnapshot.data() || {};
-    const configuredPercent = Number(policy.cancellationFeePercent ?? 10);
-    const policyPercent = Number.isFinite(configuredPercent) ? Math.max(0, Math.min(100, configuredPercent)) : 10;
-    const finalized = order.assignmentStatus === "finalized" || ["advancePaid", "fullyPaid"].includes(order.paymentStatus);
-    const feePercent = finalized ? policyPercent : 0;
-    const total = Math.max(0, Number(order.price || 0));
-    const paid = order.paymentStatus === "fullyPaid" ? total : Math.max(0, Number(order.amountPaid || 0));
-    const fee = money(total * feePercent / 100);
-    const refundDue = money(Math.max(0, paid - fee));
-    const feeOutstanding = money(Math.max(0, fee - paid));
+    const cancellation = calculateCoreTailoringCancellation(
+      order,
+      policy.cancellationFeePercent ?? 10,
+    );
+    const {
+      materialPickedUp,
+      feePercent,
+      fee,
+      paid,
+      refundDue,
+      feeOutstanding,
+      requestedFee,
+      feeCappedAtPaidAmount,
+    } = cancellation;
 
     await releaseHeldReservation(transaction, reservationSnapshot);
     if (activeOfferSnapshot && activeOfferSnapshot.exists && activeOfferSnapshot.get("status") === "offered") {
@@ -2359,12 +2637,19 @@ async function cancelCoreTailoringOrder(data, context) {
     transaction.update(orderRef, {
       status: "cancelled",
       assignmentStatus: "cancelled",
+      ...(["awaiting_assignment", "assigned"].includes(text(order.inboundPickupStatus)) ?
+        {inboundPickupStatus: "cancelled"} : {}),
       adminQueueReason: "customer_cancelled",
       cancellationFeePercent: feePercent,
       cancellationFeeAmount: fee,
+      cancellationFeeRequestedAmount: requestedFee,
+      cancellationFeeCappedAtPaidAmount: feeCappedAtPaidAmount,
       cancellationRefundDue: refundDue,
       cancellationFeeOutstanding: feeOutstanding,
       cancellationFeeWaived: false,
+      cancellationFeeReviewStatus: fee > 0 ? "pending_helpdesk_review" : "not_required",
+      cancellationRefundStatus: refundDue > 0 ? "pending_helpdesk_review" : "not_required",
+      materialReturnStatus: materialPickedUp ? "pending" : "not_required",
       cancelledAt: SERVER_TIMESTAMP,
       cancelledBy: "customer",
       updatedAt: SERVER_TIMESTAMP,
@@ -2378,9 +2663,23 @@ async function cancelCoreTailoringOrder(data, context) {
       amountPaid: paid,
       refundDue,
       feeOutstanding,
+      requestedFee,
+      feeCappedAtPaidAmount,
+      materialPickedUp,
+      cancellationFeeReviewStatus: fee > 0 ? "pending_helpdesk_review" : "not_required",
       cancellationFeeWaived: false,
     }));
-    result = {status: "cancelled", cancellationFeePercent: feePercent, cancellationFeeAmount: fee, refundDue, feeOutstanding};
+    result = {
+      status: "cancelled",
+      cancellationFeePercent: feePercent,
+      cancellationFeeAmount: fee,
+      cancellationFeeRequestedAmount: requestedFee,
+      cancellationFeeCappedAtPaidAmount: feeCappedAtPaidAmount,
+      refundDue,
+      feeOutstanding,
+      materialReturnStatus: materialPickedUp ? "pending" : "not_required",
+      cancellationRefundStatus: refundDue > 0 ? "pending_helpdesk_review" : "not_required",
+    };
   });
   return result;
 }
@@ -2527,41 +2826,67 @@ async function cancelQuickCareOrder(data, context) {
   return outcome;
 }
 
-async function waiveOrderCancellationFee(data, context) {
-  await requireConfiguredAdmin(context);
+async function adjustOrderCancellationFee(data, context) {
+  const actorRole = await requireConfiguredRoutingAgent(context);
   const orderId = text(data && data.orderId);
-  if (!orderId) throw new functions.https.HttpsError("invalid-argument", "An order is required.");
+  const reason = text(data && data.reason);
+  const rawAdjustedFeeAmount = data && data.adjustedFeeAmount;
+  const adjustedFeeAmount = Number(rawAdjustedFeeAmount);
+  if (!orderId || typeof rawAdjustedFeeAmount !== "number" ||
+      !Number.isFinite(adjustedFeeAmount) || adjustedFeeAmount < 0 ||
+      reason.length < 5 || reason.length > 500) {
+    throw new functions.https.HttpsError(
+        "invalid-argument",
+        "An order, an adjusted fee of zero or more, and a reason between 5 and 500 characters are required.",
+    );
+  }
   const orderRef = db.collection("orders").doc(orderId);
   let outcome = null;
   await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(orderRef);
     if (!snapshot.exists || snapshot.get("status") !== "cancelled") {
-      throw new functions.https.HttpsError("failed-precondition", "Only a cancelled order can have its fee waived.");
+      throw new functions.https.HttpsError("failed-precondition", "Only a cancelled order can have its fee reviewed.");
     }
     const order = snapshot.data() || {};
     const oldFee = Number(order.cancellationFeeAmount || 0);
-    if (oldFee <= 0 || order.cancellationFeeWaived === true) {
-      throw new functions.https.HttpsError("failed-precondition", "This order has no cancellation fee available to waive.");
+    if (oldFee <= 0) {
+      throw new functions.https.HttpsError("failed-precondition", "This order has no cancellation fee available to adjust.");
     }
     const paid = order.paymentStatus === "fullyPaid" ? Number(order.price || 0) : Number(order.amountPaid || 0);
+    if (adjustedFeeAmount > paid) {
+      throw new functions.https.HttpsError("invalid-argument", "The adjusted cancellation fee cannot exceed the amount already paid.");
+    }
+    const refundDue = money(Math.max(0, paid - adjustedFeeAmount));
     transaction.update(orderRef, {
-      cancellationFeeOriginalAmount: oldFee,
-      cancellationFeeAmount: 0,
+      cancellationFeeOriginalAmount: Number(order.cancellationFeeOriginalAmount ?? oldFee),
+      cancellationFeeAmount: money(adjustedFeeAmount),
       cancellationFeeOutstanding: 0,
-      cancellationRefundDue: money(Math.max(0, paid)),
-      cancellationFeeWaived: true,
-      cancellationFeeWaivedAt: SERVER_TIMESTAMP,
-      cancellationFeeWaivedByUid: context.auth.uid,
+      cancellationRefundDue: refundDue,
+      cancellationFeeWaived: adjustedFeeAmount === 0,
+      cancellationFeeWaivedAt: adjustedFeeAmount === 0 ? SERVER_TIMESTAMP : admin.firestore.FieldValue.delete(),
+      cancellationFeeWaivedByUid: adjustedFeeAmount === 0 ? context.auth.uid : admin.firestore.FieldValue.delete(),
+      cancellationFeeReviewStatus: "reviewed",
+      cancellationFeeReviewedAt: SERVER_TIMESTAMP,
+      cancellationFeeReviewedByUid: context.auth.uid,
+      cancellationFeeReviewedByRole: actorRole,
+      cancellationFeeAdjustmentReason: reason,
+      cancellationRefundStatus: refundDue > 0 ? "pending_helpdesk_review" : "not_required",
       updatedAt: SERVER_TIMESTAMP,
     });
-    transaction.set(eventRefFor(orderId), eventData("admin_waived_cancellation_fee", "admin", {
+    transaction.set(eventRefFor(orderId), eventData("cancellation_fee_reviewed", actorRole, {
+      actorUid: context.auth.uid,
+      reason,
       originalFeeAmount: oldFee,
-      refundDue: money(Math.max(0, paid)),
-      adminUid: context.auth.uid,
+      adjustedFeeAmount: money(adjustedFeeAmount),
+      refundDue,
     }));
-    outcome = {status: "waived", refundDue: money(Math.max(0, paid))};
+    outcome = {status: adjustedFeeAmount === 0 ? "waived" : "adjusted", cancellationFeeAmount: money(adjustedFeeAmount), refundDue};
   });
   return outcome;
+}
+
+async function waiveOrderCancellationFee(data, context) {
+  return adjustOrderCancellationFee({...data, adjustedFeeAmount: 0}, context);
 }
 
 async function completeSandboxBalancePayment(data, context) {
@@ -2659,6 +2984,11 @@ async function advanceProductionTailorOrderStatus(data, context) {
       throw new functions.https.HttpsError("failed-precondition", "Confirm the measurements again before advancing this order.");
     }
     if (nextStatus === "inStitching") {
+      if (!canBeginTailoringStitching(orderSnapshot.get("pendingCustomerInstructionCount"))) {
+        throw new functions.https.HttpsError(
+            "failed-precondition",
+            "Review and acknowledge the Customer's latest change request before stitching starts.");
+      }
       const estimate = asMap(orderSnapshot.get("fabricPurchaseEstimate"));
       if (Number.isFinite(Number(estimate.estimatedMeters))) {
         const review = asMap(orderSnapshot.get("fabricRequirementReview"));
@@ -2677,6 +3007,12 @@ async function advanceProductionTailorOrderStatus(data, context) {
     }
     transaction.update(orderRef, {
       status: nextStatus,
+      ...(nextStatus === "inStitching" ? {
+        instructionFrozenRevision: Number(orderSnapshot.get("instructionRevision") || 0),
+        instructionFrozenAt: SERVER_TIMESTAMP,
+        instructionFrozenByAccountId: accountId,
+        instructionFrozenByProfileId: profileId,
+      } : {}),
       ...(nextStatus === "readyForPickup" ? {readyAt: SERVER_TIMESTAMP} : {}),
       ...(nextStatus === "readyForPickup" ? {
         outboundHandoverStatus: orderSnapshot.get("paymentStatus") === "fullyPaid" ? "awaiting_assignment" : "awaiting_full_payment",
@@ -2689,6 +3025,368 @@ async function advanceProductionTailorOrderStatus(data, context) {
   });
   if (nextStatus === "readyForPickup") await assignOutboundFulfillment(orderId);
   return {status: nextStatus};
+}
+
+function tailoringOrderCustomerUid(order) {
+  return text(order.customerId || order.customerUid);
+}
+
+async function authorizeTailoringInstructionActor(order, data, context) {
+  const uid = text(context.auth && context.auth.uid);
+  if (!uid) throw new functions.https.HttpsError("unauthenticated", "Sign in to open this order conversation.");
+  if (tailoringOrderCustomerUid(order) === uid) return {role: "customer", uid};
+
+  const accountId = text(data && data.accountId);
+  const profileId = text(data && data.profileId);
+  if (!accountId || !profileId) {
+    throw new functions.https.HttpsError("permission-denied", "This order conversation is not available to this account.");
+  }
+  const accountRef = db.collection("accounts").doc(accountId);
+  const profileRef = accountRef.collection("profiles").doc(profileId);
+  const [accountSnapshot, profileSnapshot] = await Promise.all([accountRef.get(), profileRef.get()]);
+  if (!accountSnapshot.exists || accountSnapshot.get("mobileE164") !== context.auth.token.phone_number ||
+      !profileSnapshot.exists || !profileIsApprovedTailor(profileSnapshot.data() || {}) ||
+      text(order.assignedTailorAccountId) !== accountId || text(order.assignedTailorProfileId) !== profileId ||
+      order.assignmentStatus !== "finalized") {
+    throw new functions.https.HttpsError("permission-denied", "Only the assigned approved Tailor can use this order conversation.");
+  }
+  return {role: "tailor", uid, accountId, profileId};
+}
+
+function assertTailoringInstructionOrder(order, orderId) {
+  if (order.assignmentVersion !== "v1" || order.orderModuleType !== "coreTailoring") {
+    throw new functions.https.HttpsError("failed-precondition", "This is not a production tailoring order.");
+  }
+  if (!tailoringOrderCustomerUid(order)) {
+    throw new functions.https.HttpsError("failed-precondition", `Order ${orderId} has no Customer owner.`);
+  }
+}
+
+async function saveTailoringOrderInstruction(data, context) {
+  if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
+  const orderId = text(data && data.orderId);
+  const requestId = text(data && data.requestId);
+  const note = text(data && data.note).slice(0, 1600);
+  const encodedAudio = text(data && data.audioBase64).replace(/^data:audio\/[^;]+;base64,/, "");
+  if (!orderId || !/^[A-Za-z0-9_-]{16,64}$/.test(requestId)) {
+    throw new functions.https.HttpsError("invalid-argument", "A valid order and request ID are required.");
+  }
+  if (Buffer.byteLength(encodedAudio, "utf8") > 3 * 1024 * 1024) {
+    throw new functions.https.HttpsError("invalid-argument", "Voice notes must be no larger than 2 MB.");
+  }
+  let audioBytes = null;
+  if (encodedAudio) {
+    audioBytes = Buffer.from(encodedAudio, "base64");
+    if (!audioBytes.length || audioBytes.length > 2 * 1024 * 1024 || audioBytes.toString("base64") !== encodedAudio) {
+      throw new functions.https.HttpsError("invalid-argument", "The voice note is invalid or larger than 2 MB.");
+    }
+  }
+  if (!note && !audioBytes) {
+    throw new functions.https.HttpsError("invalid-argument", "Add a text note or a voice note before sending.");
+  }
+
+  const orderRef = db.collection("orders").doc(orderId);
+  const existingRef = orderRef.collection("instruction_updates").doc(requestId);
+  const initialSnapshot = await orderRef.get();
+  if (!initialSnapshot.exists) throw new functions.https.HttpsError("not-found", "The tailoring order could not be found.");
+  const initialOrder = initialSnapshot.data() || {};
+  assertTailoringInstructionOrder(initialOrder, orderId);
+  const actor = await authorizeTailoringInstructionActor(initialOrder, data, context);
+  if (!canSubmitTailoringInstruction(initialOrder.status)) {
+    throw new functions.https.HttpsError("failed-precondition", "Order notes are locked after stitching starts or the order is cancelled.");
+  }
+  const duplicate = await existingRef.get();
+  if (duplicate.exists) return {revision: Number(duplicate.get("revision") || 0), duplicate: true};
+
+  const customerUid = tailoringOrderCustomerUid(initialOrder);
+  const audioStoragePath = audioBytes
+    ? `order_instruction_media/${customerUid}/orders/${orderId}/instruction_${requestId}.m4a`
+    : "";
+  if (audioBytes) {
+    await admin.storage().bucket().file(audioStoragePath).save(audioBytes, {
+      resumable: false,
+      metadata: {
+        contentType: "audio/mp4",
+        cacheControl: "private, max-age=0, no-transform",
+        metadata: {
+          customerUid,
+          orderId,
+          requestId,
+          authorUid: actor.uid,
+          authorRole: actor.role,
+        },
+      },
+    });
+  }
+
+  let keepAudio = false;
+  try {
+    let revision = 0;
+    let duplicateRequest = false;
+    await db.runTransaction(async (transaction) => {
+      const reads = [transaction.get(orderRef), transaction.get(existingRef)];
+      if (actor.role === "tailor") {
+        const accountRef = db.collection("accounts").doc(actor.accountId);
+        reads.push(transaction.get(accountRef));
+        reads.push(transaction.get(accountRef.collection("profiles").doc(actor.profileId)));
+      }
+      const [orderSnapshot, updateSnapshot, accountSnapshot, profileSnapshot] = await Promise.all(reads);
+      if (!orderSnapshot.exists) throw new functions.https.HttpsError("not-found", "The tailoring order could not be found.");
+      const order = orderSnapshot.data() || {};
+      assertTailoringInstructionOrder(order, orderId);
+      if (actor.role === "customer" && tailoringOrderCustomerUid(order) !== actor.uid) {
+        throw new functions.https.HttpsError("permission-denied", "This order belongs to another Customer.");
+      }
+      if (actor.role === "tailor" && (text(order.assignedTailorAccountId) !== actor.accountId ||
+          text(order.assignedTailorProfileId) !== actor.profileId ||
+          !accountSnapshot?.exists || accountSnapshot.get("mobileE164") !== context.auth.token.phone_number ||
+          !profileSnapshot?.exists || !profileIsApprovedTailor(profileSnapshot.data() || {}))) {
+        throw new functions.https.HttpsError("permission-denied", "This order is no longer assigned to this Tailor.");
+      }
+      if (!canSubmitTailoringInstruction(order.status)) {
+        throw new functions.https.HttpsError("failed-precondition", "Order notes are locked after stitching starts or the order is cancelled.");
+      }
+      if (updateSnapshot.exists) {
+        revision = Number(updateSnapshot.get("revision") || 0);
+        duplicateRequest = true;
+        return;
+      }
+
+      revision = Math.max(0, Number(order.instructionRevision) || 0) + 1;
+      const requiresAcknowledgement = actor.role === "customer";
+      const pendingCustomerCount = Math.max(0, Number(order.pendingCustomerInstructionCount) || 0) +
+        (requiresAcknowledgement ? 1 : 0);
+      const pendingTailorCount = Math.max(0, Number(order.pendingTailorInstructionCount) || 0) +
+        (actor.role === "tailor" ? 1 : 0);
+      transaction.create(existingRef, {
+        revision,
+        authorRole: actor.role,
+        authorUid: actor.uid,
+        ...(actor.accountId ? {authorAccountId: actor.accountId, authorProfileId: actor.profileId} : {}),
+        message: note,
+        ...(audioStoragePath ? {
+          audioStoragePath,
+          audioContentType: "audio/mp4",
+          audioBytes: audioBytes.length,
+          audioDurationSeconds: Math.max(1, Math.min(60, Number(data.audioDurationSeconds) || 60)),
+        } : {}),
+        acknowledgementStatus: requiresAcknowledgement ? "pending" : "not_required",
+        createdAt: SERVER_TIMESTAMP,
+      });
+      transaction.update(orderRef, {
+        instructionRevision: revision,
+        pendingCustomerInstructionCount: pendingCustomerCount,
+        pendingTailorInstructionCount: pendingTailorCount,
+        lastInstructionAt: SERVER_TIMESTAMP,
+        ...(actor.role === "tailor" ? {lastTailorInstructionAt: SERVER_TIMESTAMP} : {}),
+        updatedAt: SERVER_TIMESTAMP,
+      });
+      transaction.set(eventRefFor(orderId), eventData("tailoring_instruction_added", actor.role, {
+        updateId: requestId,
+        revision,
+        authorUid: actor.uid,
+        ...(actor.accountId ? {authorAccountId: actor.accountId, authorProfileId: actor.profileId} : {}),
+        requiresAcknowledgement,
+      }));
+    });
+    keepAudio = true;
+    return {revision, duplicate: duplicateRequest};
+  } catch (error) {
+    if (audioStoragePath && !keepAudio) {
+      const savedUpdate = await existingRef.get().catch(() => null);
+      if (!savedUpdate || !savedUpdate.exists) {
+        await admin.storage().bucket().file(audioStoragePath).delete({ignoreNotFound: true}).catch(() => {});
+      }
+    }
+    throw error;
+  }
+}
+
+async function acknowledgeTailoringOrderInstruction(data, context) {
+  if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
+  const orderId = text(data && data.orderId);
+  const updateId = text(data && data.updateId);
+  if (!orderId || !/^[A-Za-z0-9_-]{16,64}$/.test(updateId)) {
+    throw new functions.https.HttpsError("invalid-argument", "A valid order and instruction update are required.");
+  }
+  const orderRef = db.collection("orders").doc(orderId);
+  const updateRef = orderRef.collection("instruction_updates").doc(updateId);
+  const initialOrderSnapshot = await orderRef.get();
+  if (!initialOrderSnapshot.exists) {
+    throw new functions.https.HttpsError("not-found", "The tailoring order could not be found.");
+  }
+  const initialOrder = initialOrderSnapshot.data() || {};
+  assertTailoringInstructionOrder(initialOrder, orderId);
+  const actor = await authorizeTailoringInstructionActor(initialOrder, data, context);
+
+  await db.runTransaction(async (transaction) => {
+    const reads = [transaction.get(orderRef), transaction.get(updateRef)];
+    if (actor.role === "tailor") {
+      const accountRef = db.collection("accounts").doc(actor.accountId);
+      reads.push(transaction.get(accountRef));
+      reads.push(transaction.get(accountRef.collection("profiles").doc(actor.profileId)));
+    }
+    const [orderSnapshot, updateSnapshot, accountSnapshot, profileSnapshot] = await Promise.all(reads);
+    if (!orderSnapshot.exists || !updateSnapshot.exists) {
+      throw new functions.https.HttpsError("not-found", "The instruction update could not be found.");
+    }
+    const order = orderSnapshot.data() || {};
+    const update = updateSnapshot.data() || {};
+    assertTailoringInstructionOrder(order, orderId);
+    if (actor.role === "customer" && tailoringOrderCustomerUid(order) !== actor.uid) {
+      throw new functions.https.HttpsError("permission-denied", "This order belongs to another Customer.");
+    }
+    if (actor.role === "tailor" && (text(order.assignedTailorAccountId) !== actor.accountId ||
+        text(order.assignedTailorProfileId) !== actor.profileId ||
+        order.assignmentStatus !== "finalized" ||
+        !accountSnapshot?.exists ||
+        accountSnapshot.get("mobileE164") !== context.auth.token.phone_number ||
+        !profileSnapshot?.exists || !profileIsApprovedTailor(profileSnapshot.data() || {}))) {
+      throw new functions.https.HttpsError("permission-denied", "Only the assigned approved Tailor can read this order conversation.");
+    }
+
+    if (!["customer", "tailor"].includes(update.authorRole)) {
+      throw new functions.https.HttpsError("permission-denied", "This instruction update is invalid.");
+    }
+    if (update.authorRole === actor.role || update.seenAt) return;
+
+    const updateChanges = {
+      seenAt: SERVER_TIMESTAMP,
+      seenByUid: actor.uid,
+      seenByRole: actor.role,
+    };
+    const orderChanges = {updatedAt: SERVER_TIMESTAMP};
+    if (actor.role === "tailor" && update.authorRole === "customer" &&
+        update.acknowledgementStatus === "pending") {
+      updateChanges.acknowledgementStatus = "acknowledged";
+      updateChanges.acknowledgedAt = SERVER_TIMESTAMP;
+      updateChanges.acknowledgedByUid = actor.uid;
+      updateChanges.acknowledgedByAccountId = actor.accountId;
+      updateChanges.acknowledgedByProfileId = actor.profileId;
+      orderChanges.pendingCustomerInstructionCount = Math.max(
+          0, (Number(order.pendingCustomerInstructionCount) || 0) - 1,
+      );
+    }
+    if (actor.role === "customer" && update.authorRole === "tailor") {
+      orderChanges.pendingTailorInstructionCount = Math.max(
+          0, (Number(order.pendingTailorInstructionCount) || 0) - 1,
+      );
+    }
+
+    transaction.update(updateRef, updateChanges);
+    transaction.update(orderRef, orderChanges);
+    transaction.set(eventRefFor(orderId), eventData("tailoring_instruction_seen", actor.role, {
+      updateId,
+      revision: Number(update.revision || 0),
+      seenByUid: actor.uid,
+      ...(actor.accountId ? {accountId: actor.accountId, profileId: actor.profileId} : {}),
+    }));
+  });
+  return {status: "seen"};
+}
+
+async function authorizeTailoringInstructionMediaActor(order, orderId, data, context) {
+  const uid = text(context.auth && context.auth.uid);
+  if (!uid) throw new functions.https.HttpsError("unauthenticated", "Sign in to open this instruction recording.");
+  if (tailoringOrderCustomerUid(order) === uid) return {role: "customer", uid};
+
+  const accountId = text(data && data.accountId);
+  const profileId = text(data && data.profileId);
+  const phone = text(context.auth && context.auth.token && context.auth.token.phone_number);
+  if (!accountId || !profileId || !phone) {
+    throw new functions.https.HttpsError("permission-denied", "This instruction recording is not available to this account.");
+  }
+  const accountRef = db.collection("accounts").doc(accountId);
+  const profileRef = accountRef.collection("profiles").doc(profileId);
+  const assignmentStateRef = db.collection("order_assignment_state").doc(orderId);
+  const [accountSnapshot, profileSnapshot, stateSnapshot] = await Promise.all([
+    accountRef.get(),
+    profileRef.get(),
+    assignmentStateRef.get(),
+  ]);
+  const profile = profileSnapshot.data() || {};
+  const state = stateSnapshot.data() || {};
+  const activeCandidate = asMap(state.activeCandidate);
+  let offer = null;
+  if (order.assignmentStatus === "offered" && state.status === "offered" &&
+      text(state.currentOfferId) && activeCandidate.accountId === accountId &&
+      activeCandidate.profileId === profileId) {
+    const offerSnapshot = await offerRefFor(accountId, profileId, text(state.currentOfferId)).get();
+    offer = offerSnapshot.exists ? offerSnapshot.data() || {} : null;
+  }
+  const offeredToThisTailor = isCurrentTailoringOfferRecipient(
+      order, state, offer, accountId, profileId,
+  );
+  const assignedToThisTailor =
+    isAssignedTailoringMediaRecipient(order, accountId, profileId);
+  if (!accountSnapshot.exists || accountSnapshot.get("mobileE164") !== phone ||
+      !profileSnapshot.exists || !profileIsApprovedTailor(profile) ||
+      (!offeredToThisTailor && !assignedToThisTailor)) {
+    throw new functions.https.HttpsError("permission-denied", "Only the offered or assigned approved Tailor can open this recording.");
+  }
+  return {role: "tailor", uid, accountId, profileId};
+}
+
+async function getTailoringOrderInstructionMediaUrl(data, context) {
+  if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
+  const orderId = text(data && data.orderId);
+  const storagePath = text(data && data.storagePath);
+  if (!orderId || !storagePath) {
+    throw new functions.https.HttpsError("invalid-argument", "A valid order and recording are required.");
+  }
+  const orderSnapshot = await db.collection("orders").doc(orderId).get();
+  if (!orderSnapshot.exists) {
+    throw new functions.https.HttpsError("not-found", "The tailoring order could not be found.");
+  }
+  const order = orderSnapshot.data() || {};
+  assertTailoringInstructionOrder(order, orderId);
+  await authorizeTailoringInstructionMediaActor(order, orderId, data, context);
+  const media = findTailoringOrderInstructionMedia(order, orderId, storagePath);
+  if (!media) {
+    throw new functions.https.HttpsError("permission-denied", "This recording is not linked to this order.");
+  }
+  const customerUid = tailoringOrderCustomerUid(order);
+  const file = getDefaultStorageBucket().file(storagePath);
+  const [metadata] = await file.getMetadata().catch(() => [null]);
+  if (!metadata || metadata.metadata?.customerUid !== customerUid ||
+      metadata.metadata?.orderId !== orderId) {
+    throw new functions.https.HttpsError("not-found", "The instruction recording could not be loaded.");
+  }
+  const expiresAt = Date.now() + 5 * 60 * 1000;
+  const [url] = await file.getSignedUrl({action: "read", expires: expiresAt, version: "v4"});
+  return {url, expiresAt, kind: media.kind};
+}
+
+async function getTailoringInstructionAudioUrl(data, context) {
+  if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
+  const orderId = text(data && data.orderId);
+  const updateId = text(data && data.updateId);
+  if (!orderId || !/^[A-Za-z0-9_-]{16,64}$/.test(updateId)) {
+    throw new functions.https.HttpsError("invalid-argument", "A valid order and instruction update are required.");
+  }
+  const orderSnapshot = await db.collection("orders").doc(orderId).get();
+  const updateSnapshot = await db.collection("orders").doc(orderId)
+      .collection("instruction_updates").doc(updateId).get();
+  if (!orderSnapshot.exists || !updateSnapshot.exists) {
+    throw new functions.https.HttpsError("not-found", "The instruction recording could not be found.");
+  }
+  const order = orderSnapshot.data() || {};
+  assertTailoringInstructionOrder(order, orderId);
+  await authorizeTailoringInstructionActor(order, data, context);
+  const path = text(updateSnapshot.get("audioStoragePath"));
+  const customerUid = tailoringOrderCustomerUid(order);
+  const expectedPrefix = `order_instruction_media/${customerUid}/orders/${orderId}/`;
+  if (!path.startsWith(expectedPrefix) || path.includes("..")) {
+    throw new functions.https.HttpsError("permission-denied", "This recording is not linked to this order.");
+  }
+  const file = admin.storage().bucket().file(path);
+  const [metadata] = await file.getMetadata().catch(() => [null]);
+  if (!metadata || metadata.metadata?.customerUid !== customerUid || metadata.metadata?.orderId !== orderId) {
+    throw new functions.https.HttpsError("not-found", "The instruction recording could not be loaded.");
+  }
+  const expiresAt = Date.now() + 3 * 60 * 1000;
+  const [url] = await file.getSignedUrl({action: "read", expires: expiresAt, version: "v4"});
+  return {url, expiresAt};
 }
 
 async function saveTailorFabricRequirementReview(data, context) {
@@ -2843,8 +3541,8 @@ async function confirmTailorProductionTask(data, context) {
       updates.measurementConfirmedByProfileId = profileId;
       eventType = "production_measurement_confirmed_by_tailor";
     } else if (action === "reopenMeasurement") {
-      if (["readyForPickup", "outForDelivery", "delivered"].includes(order.status)) {
-        throw new functions.https.HttpsError("failed-precondition", "Measurements cannot be re-initiated after the order is ready for delivery.");
+      if (!canReopenTailoringMeasurement(order.status)) {
+        throw new functions.https.HttpsError("failed-precondition", "Measurements cannot be re-initiated after stitching has started.");
       }
       // The assigned Tailor remains the final authority and may reopen the
       // measurement step through stitching and QC when a correction or second
@@ -2865,8 +3563,10 @@ async function confirmTailorProductionTask(data, context) {
       }
       updates.measurementMethod = admin.firestore.FieldValue.delete();
       updates.measurementAppointmentAt = admin.firestore.FieldValue.delete();
+      updates.measurementAppointmentWindow = admin.firestore.FieldValue.delete();
       updates.measurementAppointmentLink = admin.firestore.FieldValue.delete();
       updates.measurementAppointmentScheduledAt = admin.firestore.FieldValue.delete();
+      updates.measurementPartnerAcceptedAt = admin.firestore.FieldValue.delete();
       updates.measurementNotes = admin.firestore.FieldValue.delete();
       updates.measurementSubmissionStatus = admin.firestore.FieldValue.delete();
       updates.measurementSubmittedValues = admin.firestore.FieldValue.delete();
@@ -2968,6 +3668,7 @@ async function getMeasurementPartnerCandidates(data, context) {
     const isTailorSelfHomeVisit = method === "measurement_partner_home_visit" &&
       partnerAccountId === accountId;
     return profileIsApprovedMeasurementPartner(profile) &&
+      profile.availabilityStatus === "available" &&
       (isTailorSelfHomeVisit || (measurementPartnerSupportsMethod(profile, method) &&
         (method === "video_appointment" || measurementPartnerCoversOrder(profile, order))));
   }).map((snapshot) => {
@@ -2990,6 +3691,102 @@ async function getMeasurementPartnerCandidates(data, context) {
   return {candidates};
 }
 
+async function adminMeasurementPartnerCandidates(order) {
+  const method = ["measurement_partner_home_visit", "video_appointment"].includes(
+    text(order.measurementMethod)) ? text(order.measurementMethod) : "measurement_partner_home_visit";
+  const partnerProfiles = await db.collectionGroup("profiles")
+      .where("partnerType", "==", "measurementPartner").get();
+  const candidates = (await Promise.all(partnerProfiles.docs.map(async (snapshot) => {
+    const profile = snapshot.data() || {};
+    if (!profileIsApprovedMeasurementPartner(profile) || profile.availabilityStatus !== "available" ||
+        !measurementPartnerSupportsMethod(profile, method) ||
+        (method !== "video_appointment" && !measurementPartnerCoversOrder(profile, order))) return null;
+    return profileAdminSummary(snapshot);
+  }))).filter(Boolean);
+  candidates.sort((left, right) => left.displayName.localeCompare(right.displayName));
+  return {method, candidates};
+}
+
+async function getAdminMeasurementPartnerCandidates(data, context) {
+  await requireConfiguredRoutingAgent(context);
+  const orderId = text(data && data.orderId);
+  if (!orderId) throw new functions.https.HttpsError("invalid-argument", "An order is required.");
+  const snapshot = await db.collection("orders").doc(orderId).get();
+  if (!snapshot.exists || snapshot.get("assignmentVersion") !== "v1" ||
+      snapshot.get("orderModuleType") !== "coreTailoring") {
+    throw new functions.https.HttpsError("not-found", "The production tailoring order could not be found.");
+  }
+  const order = snapshot.data() || {};
+  if (order.assignmentStatus !== "finalized" ||
+      !["advancePaid", "fullyPaid"].includes(text(order.paymentStatus)) ||
+      order.status === "cancelled" || order.measurementStatus === "completed" ||
+      order.measurementSubmissionStatus === "completed" ||
+      ["inStitching", "qcPending", "qcPassed", "readyForPickup", "outForDelivery", "delivered"].includes(text(order.status))) {
+    throw new functions.https.HttpsError("failed-precondition", "Measurement Partner can be assigned before measurements are completed and stitching begins.");
+  }
+  return {orderId, ...(await adminMeasurementPartnerCandidates(order))};
+}
+
+async function assignAdminMeasurementPartner(data, context) {
+  const actor = await requireConfiguredRoutingAgent(context);
+  const orderId = text(data && data.orderId);
+  const accountId = text(data && data.accountId);
+  const profileId = text(data && data.profileId);
+  if (!orderId || !accountId || !profileId) {
+    throw new functions.https.HttpsError("invalid-argument", "Order and Measurement Partner profile are required.");
+  }
+  const orderRef = db.collection("orders").doc(orderId);
+  const profileRef = db.collection("accounts").doc(accountId).collection("profiles").doc(profileId);
+  let partnerName = "Measurement Partner";
+  await db.runTransaction(async (transaction) => {
+    const [orderSnapshot, profileSnapshot] = await Promise.all([
+      transaction.get(orderRef), transaction.get(profileRef),
+    ]);
+    if (!orderSnapshot.exists || orderSnapshot.get("assignmentVersion") !== "v1" ||
+        orderSnapshot.get("orderModuleType") !== "coreTailoring") {
+      throw new functions.https.HttpsError("not-found", "The production tailoring order could not be found.");
+    }
+    const order = orderSnapshot.data() || {};
+    const profile = profileSnapshot.data() || {};
+    const method = ["measurement_partner_home_visit", "video_appointment"].includes(
+      text(order.measurementMethod)) ? text(order.measurementMethod) : "measurement_partner_home_visit";
+    if (order.assignmentStatus !== "finalized" ||
+        !["advancePaid", "fullyPaid"].includes(text(order.paymentStatus)) ||
+        order.status === "cancelled" || order.measurementStatus === "completed" ||
+        order.measurementSubmissionStatus === "completed" ||
+        ["inStitching", "qcPending", "qcPassed", "readyForPickup", "outForDelivery", "delivered"].includes(text(order.status))) {
+      throw new functions.https.HttpsError("failed-precondition", "Measurement Partner can be assigned before measurements are completed and stitching begins.");
+    }
+    if (!profileSnapshot.exists || !profileIsApprovedMeasurementPartner(profile) ||
+        profile.availabilityStatus !== "available" || !measurementPartnerSupportsMethod(profile, method) ||
+        (method !== "video_appointment" && !measurementPartnerCoversOrder(profile, order))) {
+      throw new functions.https.HttpsError("failed-precondition", "Choose an online, approved Measurement Partner who serves this order.");
+    }
+    partnerName = text(profile.businessName || profile.displayName || profile.contactName || "Measurement Partner");
+    transaction.update(orderRef, {
+      measurementMethod: method,
+      measurementPartnerAccountId: accountId,
+      measurementPartnerProfileId: profileId,
+      measurementPartnerName: partnerName,
+      measurementPartnerAssignedAt: SERVER_TIMESTAMP,
+      measurementPartnerAssignedBy: actor,
+      measurementStatus: "awaiting_appointment",
+      measurementAppointmentAt: admin.firestore.FieldValue.delete(),
+      measurementAppointmentWindow: admin.firestore.FieldValue.delete(),
+      measurementAppointmentLink: null,
+      measurementAppointmentScheduledAt: admin.firestore.FieldValue.delete(),
+      measurementPartnerAcceptedAt: admin.firestore.FieldValue.delete(),
+      updatedAt: SERVER_TIMESTAMP,
+    });
+    transaction.set(eventRefFor(orderId), eventData("measurement_partner_assigned_by_operations", actor, {
+      accountId, profileId, method, previousAccountId: text(order.measurementPartnerAccountId) || null,
+      previousProfileId: text(order.measurementPartnerProfileId) || null,
+    }));
+  });
+  await assignInboundFulfillment(orderId);
+  return {status: "assigned", accountId, profileId, partnerName};
+}
+
 async function saveTailorMeasurementPlan(data, context) {
   if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
   const accountId = text(data && data.accountId);
@@ -2997,6 +3794,10 @@ async function saveTailorMeasurementPlan(data, context) {
   const orderId = text(data && data.orderId);
   const method = text(data && data.method);
   const notes = text(data && data.notes);
+  const suppliedCriteria = data && data.requiredMeasurementCriteria;
+  const allowedCriteria = measurementCriteriaForOrder({});
+  const requiredMeasurementCriteria = Array.isArray(suppliedCriteria) ?
+    Array.from(new Set(suppliedCriteria.map(text).filter(Boolean))) : allowedCriteria;
   const requestedMeasurementPartnerAccountId = text(data && data.measurementPartnerAccountId);
   const requestedMeasurementPartnerProfileId = text(data && data.measurementPartnerProfileId);
   const allowedMethods = new Set([
@@ -3011,6 +3812,11 @@ async function saveTailorMeasurementPlan(data, context) {
   }
   if (notes.length > 1200) {
     throw new functions.https.HttpsError("invalid-argument", "Measurement notes are too long.");
+  }
+  if (requiredMeasurementCriteria.length === 0 ||
+      requiredMeasurementCriteria.some((item) => !allowedCriteria.includes(item)) ||
+      (suppliedCriteria != null && !Array.isArray(suppliedCriteria))) {
+    throw new functions.https.HttpsError("invalid-argument", "Select one or more valid measurement fields from the 22-point chart.");
   }
   const partnerAssisted = ["measurement_partner_home_visit", "video_appointment"].includes(method);
   const selfTailorMeasurement = method === "tailor_home_visit";
@@ -3084,6 +3890,7 @@ async function saveTailorMeasurementPlan(data, context) {
         measurementPartnerAccountId === accountId;
       if (!measurementPartnerSnapshot || !measurementPartnerSnapshot.exists ||
           !profileIsApprovedMeasurementPartner(partnerProfile) ||
+          partnerProfile.availabilityStatus !== "available" ||
           (!selfTailorHomeVisit && (!measurementPartnerSupportsMethod(partnerProfile, method) ||
             (method === "measurement_partner_home_visit" && !measurementPartnerCoversOrder(partnerProfile, order))))) {
         throw new functions.https.HttpsError("failed-precondition", "Choose an active, approved Measurement Partner who serves this order's area.");
@@ -3107,9 +3914,12 @@ async function saveTailorMeasurementPlan(data, context) {
       measurementPartnerCompletedByAccountId: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletedByProfileId: admin.firestore.FieldValue.delete(),
       measurementAppointmentAt: appointmentAtDate ? admin.firestore.Timestamp.fromDate(appointmentAtDate) : null,
+      measurementAppointmentWindow: admin.firestore.FieldValue.delete(),
       measurementAppointmentLink: null,
       measurementAppointmentScheduledAt: admin.firestore.FieldValue.delete(),
+      measurementPartnerAcceptedAt: admin.firestore.FieldValue.delete(),
       measurementNotes: notes || null,
+      requiredMeasurementCriteria,
       measurementPartnerAccountId: linkedMeasurementPartner ? measurementPartnerAccountId : admin.firestore.FieldValue.delete(),
       measurementPartnerProfileId: linkedMeasurementPartner ? measurementPartnerProfileId : admin.firestore.FieldValue.delete(),
       measurementPartnerName: linkedMeasurementPartner ? text(
@@ -3143,6 +3953,7 @@ async function saveTailorMeasurementPlan(data, context) {
       measurementPartnerAccountId: linkedMeasurementPartner ? measurementPartnerAccountId : null,
       measurementPartnerProfileId: linkedMeasurementPartner ? measurementPartnerProfileId : null,
       appointmentAt: appointmentAtDate ? admin.firestore.Timestamp.fromDate(appointmentAtDate) : null,
+      requiredMeasurementCriteria,
     }));
   });
   await assignInboundFulfillment(orderId);
@@ -3181,15 +3992,16 @@ async function getMeasurementPartnerAssignments(data, context) {
   }
   const assignedOrders = Array.from(orderMap.values()).filter((snapshot) => {
     const order = snapshot.data() || {};
-    if (order.assignmentStatus !== "finalized" || order.status === "cancelled") return false;
+    if (!isActiveCoreTailoringOrder(order)) return false;
     const measurementTask = order.measurementPartnerProfileId === profileId &&
       order.measurementStatus !== "completed" && order.measurementSubmissionStatus !== "completed";
     const completedMeasurement = order.measurementPartnerCompletedByProfileId === profileId &&
       order.measurementSubmissionStatus === "completed";
-    const inboundTask = order.inboundPickupPartnerType === "measurementPartner" &&
-      order.inboundPickupPartnerProfileId === profileId && order.inboundPickupStatus === "assigned";
-    const outboundTask = order.outboundHandoverPartnerType === "measurementPartner" &&
-      order.outboundHandoverPartnerProfileId === profileId &&
+    const inboundTask = order.inboundPickupPartnerAccountId === accountId &&
+      ["measurementPartner", "deliveryPartner"].includes(text(order.inboundPickupPartnerType)) &&
+      order.inboundPickupStatus === "assigned";
+    const outboundTask = order.outboundHandoverPartnerAccountId === accountId &&
+      ["measurementPartner", "deliveryPartner"].includes(text(order.outboundHandoverPartnerType)) &&
       ["assigned", "in_transit"].includes(text(order.outboundHandoverStatus));
     return measurementTask || completedMeasurement || inboundTask || outboundTask;
   });
@@ -3212,9 +4024,20 @@ async function getMeasurementPartnerAssignments(data, context) {
     const appointmentAt = order.measurementAppointmentAt;
     const measurementCompletedAt = order.measurementPartnerCompletedAt;
     const deliveryLocation = asMap(order.deliveryLocation);
+    const inboundTask = order.inboundPickupPartnerAccountId === accountId &&
+      ["measurementPartner", "deliveryPartner"].includes(text(order.inboundPickupPartnerType)) &&
+      order.inboundPickupStatus === "assigned";
+    const outboundTask = order.outboundHandoverPartnerAccountId === accountId &&
+      ["measurementPartner", "deliveryPartner"].includes(text(order.outboundHandoverPartnerType)) &&
+      ["assigned", "in_transit"].includes(text(order.outboundHandoverStatus));
+    const isoDate = (value) => value && typeof value.toDate === "function" ?
+      value.toDate().toISOString() : value instanceof Date ? value.toISOString() : null;
     return {
       orderId: snapshot.id,
       orderTrackingId: text(order.orderTrackingId),
+      orderDate: isoDate(order.orderDate || order.createdAt || order.assignmentRequestedAt),
+      measurementAssignedAt: isoDate(order.measurementPlanUpdatedAt),
+      measurementAppointmentScheduledAt: isoDate(order.measurementAppointmentScheduledAt),
       dressType: text(order.dressType || "Tailoring order"),
       customerName: text(order.personName || order.clientName || order.customerName || "Customer"),
       customerPhone: text(order.customerPhone || order.phone || order.mobileE164 ||
@@ -3228,6 +4051,7 @@ async function getMeasurementPartnerAssignments(data, context) {
       measurementMethod: text(order.measurementMethod),
       measurementStatus: text(order.measurementStatus),
       measurementSubmissionStatus: text(order.measurementSubmissionStatus),
+      measurementPartnerAcceptedAt: isoDate(order.measurementPartnerAcceptedAt),
       measurementPartnerCompletedByProfileId: text(order.measurementPartnerCompletedByProfileId),
       measurementPartnerCompletedAt: measurementCompletedAt && typeof measurementCompletedAt.toDate === "function" ?
         measurementCompletedAt.toDate().toISOString() : null,
@@ -3240,18 +4064,29 @@ async function getMeasurementPartnerAssignments(data, context) {
       measurementPartnerProfileId: text(order.measurementPartnerProfileId),
       measurementAppointmentAt: appointmentAt && typeof appointmentAt.toDate === "function" ?
         appointmentAt.toDate().toISOString() : null,
+      measurementAppointmentWindow: text(order.measurementAppointmentWindow),
       measurementAppointmentLink: text(order.measurementAppointmentLink),
       measurementNotes: text(order.measurementNotes),
       measurementCriteria: measurementCriteriaForOrder(order),
       inboundPickupStatus: text(order.inboundPickupStatus),
+      inboundPickupAssignedAt: isoDate(order.inboundPickupAssignedAt),
       inboundPickupCollectedAt: order.inboundPickupCollectedAt &&
         typeof order.inboundPickupCollectedAt.toDate === "function" ?
         order.inboundPickupCollectedAt.toDate().toISOString() : null,
+      inboundPickupReceivedAt: isoDate(order.inboundPickupReceivedAt),
       inboundPickupPartnerType: text(order.inboundPickupPartnerType),
+      inboundPickupPartnerAccountId: text(order.inboundPickupPartnerAccountId),
       inboundPickupPartnerProfileId: text(order.inboundPickupPartnerProfileId),
+      inboundPickupTaskForPartnerAccount: inboundTask,
       outboundHandoverStatus: text(order.outboundHandoverStatus),
+      outboundHandoverAssignedAt: isoDate(order.outboundHandoverAssignedAt),
+      outboundHandoverAcceptedAt: isoDate(order.outboundHandoverAcceptedAt),
+      outboundHandoverDeliveredAt: isoDate(order.outboundHandoverDeliveredAt),
       outboundHandoverPartnerType: text(order.outboundHandoverPartnerType),
+      outboundHandoverPartnerAccountId: text(order.outboundHandoverPartnerAccountId),
       outboundHandoverPartnerProfileId: text(order.outboundHandoverPartnerProfileId),
+      outboundHandoverHandedOverAt: isoDate(order.outboundHandoverHandedOverAt),
+      outboundHandoverTaskForPartnerAccount: outboundTask,
       paymentStatus: text(order.paymentStatus),
       orderStatus: text(order.status),
     };
@@ -3325,17 +4160,71 @@ async function getMeasurementPartnerAssignments(data, context) {
   return {assignments, supportRequests};
 }
 
+function measurementVisitWindowStart(appointmentAt, requestedWindow) {
+  const localTime = new Intl.DateTimeFormat("en-GB", {
+    timeZone: DEFAULT_DISPATCH_TIME_ZONE,
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(appointmentAt).find((part) => part.type === "hour");
+  const inferredWindow = Number(localTime && localTime.value) < 14 ? "morning_9_1" : "evening_4_7";
+  const window = text(requestedWindow) || inferredWindow;
+  const startHour = window === "morning_9_1" ? 9 : window === "evening_4_7" ? 16 : null;
+  if (startHour === null) {
+    throw new functions.https.HttpsError("invalid-argument", "Choose the morning or evening measurement window.");
+  }
+  const dateParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: DEFAULT_DISPATCH_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(appointmentAt);
+  const partValue = (type) => Number(dateParts.find((part) => part.type === type).value);
+  const year = partValue("year");
+  const month = partValue("month");
+  const day = partValue("day");
+  const wallTimeAsUtc = Date.UTC(year, month - 1, day, startHour, 0, 0);
+  const zonedParts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: DEFAULT_DISPATCH_TIME_ZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(wallTimeAsUtc));
+  const zonedValue = (type) => Number(zonedParts.find((part) => part.type === type).value);
+  const representedAsUtc = Date.UTC(
+    zonedValue("year"),
+    zonedValue("month") - 1,
+    zonedValue("day"),
+    zonedValue("hour"),
+    zonedValue("minute"),
+    zonedValue("second"),
+  );
+  return {
+    window,
+    at: new Date(wallTimeAsUtc - (representedAsUtc - wallTimeAsUtc)),
+  };
+}
+
 async function setMeasurementPartnerAppointment(data, context) {
   if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
   const accountId = text(data && data.accountId);
   const profileId = text(data && data.profileId);
   const orderId = text(data && data.orderId);
+  const acceptOnly = data && data.acceptOnly === true;
   const appointmentAtText = text(data && data.appointmentAt);
+  const requestedWindow = text(data && data.appointmentWindow);
   const appointmentLink = text(data && data.appointmentLink);
   const appointmentAt = appointmentAtText ? new Date(appointmentAtText) : null;
-  if (!accountId || !profileId || !orderId || !appointmentAt || Number.isNaN(appointmentAt.getTime()) ||
-      appointmentAt <= new Date()) {
+  if (!accountId || !profileId || !orderId || (!acceptOnly &&
+      (!appointmentAt || Number.isNaN(appointmentAt.getTime()) || appointmentAt <= new Date()))) {
     throw new functions.https.HttpsError("invalid-argument", "Choose a future appointment date and time.");
+  }
+  const visitWindow = acceptOnly ? null : measurementVisitWindowStart(appointmentAt, requestedWindow);
+  if (visitWindow && visitWindow.at <= new Date()) {
+    throw new functions.https.HttpsError("invalid-argument", "That arrival window has started or passed. Choose another date or window.");
   }
   const accountRef = db.collection("accounts").doc(accountId);
   const profileRef = accountRef.collection("profiles").doc(profileId);
@@ -3368,6 +4257,21 @@ async function setMeasurementPartnerAppointment(data, context) {
           !selfAssignedPartnerVisit && !measurementPartnerCoversOrder(partnerProfile, order))) {
       throw new functions.https.HttpsError("failed-precondition", "This order no longer needs a measurement appointment.");
     }
+    if (acceptOnly) {
+      if (!order.measurementPartnerAcceptedAt) {
+        transaction.update(orderRef, {
+          measurementPartnerAcceptedAt: SERVER_TIMESTAMP,
+          measurementStatus: "accepted",
+          updatedAt: SERVER_TIMESTAMP,
+        });
+        transaction.set(eventRefFor(orderId), eventData("measurement_partner_assignment_accepted", "measurementPartner", {
+          accountId,
+          profileId,
+          method: order.measurementMethod,
+        }));
+      }
+      return;
+    }
     if (order.measurementMethod === "video_appointment" && !/^https:\/\//i.test(appointmentLink)) {
       throw new functions.https.HttpsError("invalid-argument", "Add a secure video meeting link.");
     }
@@ -3375,20 +4279,149 @@ async function setMeasurementPartnerAppointment(data, context) {
       throw new functions.https.HttpsError("invalid-argument", "The video meeting link is too long.");
     }
     transaction.update(orderRef, {
-      measurementAppointmentAt: admin.firestore.Timestamp.fromDate(appointmentAt),
+      measurementAppointmentAt: admin.firestore.Timestamp.fromDate(visitWindow.at),
+      measurementAppointmentWindow: visitWindow.window,
       measurementAppointmentLink: order.measurementMethod === "video_appointment" ? appointmentLink : null,
       measurementStatus: "appointment_scheduled",
       measurementAppointmentScheduledAt: SERVER_TIMESTAMP,
+      measurementPartnerAcceptedAt: order.measurementPartnerAcceptedAt || SERVER_TIMESTAMP,
       updatedAt: SERVER_TIMESTAMP,
     });
+    if (!order.measurementPartnerAcceptedAt) {
+      transaction.set(eventRefFor(orderId), eventData("measurement_partner_assignment_accepted", "measurementPartner", {
+        accountId,
+        profileId,
+        method: order.measurementMethod,
+      }));
+    }
     transaction.set(eventRefFor(orderId), eventData("measurement_partner_appointment_scheduled", "measurementPartner", {
       accountId,
       profileId,
       method: order.measurementMethod,
-      appointmentAt: admin.firestore.Timestamp.fromDate(appointmentAt),
+      appointmentAt: admin.firestore.Timestamp.fromDate(visitWindow.at),
+      appointmentWindow: visitWindow.window,
     }));
   });
-  return {status: "appointmentScheduled"};
+  if (!acceptOnly) {
+    try {
+      await assignInboundFulfillment(orderId);
+    } catch (error) {
+      console.error("Could not route Customer fabric pickup after measurement appointment", {
+        orderId,
+        message: error && error.message ? error.message : String(error),
+      });
+    }
+  }
+  return {status: acceptOnly ? "accepted" : "appointmentScheduled"};
+}
+
+async function rejectMeasurementPartnerOrder(data, context) {
+  if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
+  const accountId = text(data && data.accountId);
+  const profileId = text(data && data.profileId);
+  const orderId = text(data && data.orderId);
+  const note = text(data && data.note);
+  if (!accountId || !profileId || !orderId || note.length < 8 || note.length > 800) {
+    throw new functions.https.HttpsError("invalid-argument", "Add a note of 8 to 800 characters explaining why the material cannot be used.");
+  }
+  const accountRef = db.collection("accounts").doc(accountId);
+  const profileRef = accountRef.collection("profiles").doc(profileId);
+  const orderRef = db.collection("orders").doc(orderId);
+  const refundTicketRef = db.collection("support_tickets").doc();
+  let refundDue = 0;
+  await db.runTransaction(async (transaction) => {
+    const [accountSnapshot, profileSnapshot, orderSnapshot] = await Promise.all([
+      transaction.get(accountRef), transaction.get(profileRef), transaction.get(orderRef),
+    ]);
+    if (!accountSnapshot.exists || accountSnapshot.get("mobileE164") !== context.auth.token.phone_number ||
+        !profileSnapshot.exists || !profileIsApprovedMeasurementPartner(profileSnapshot.data() || {})) {
+      throw new functions.https.HttpsError("permission-denied", "Use your own active Measurement Partner profile to report this order.");
+    }
+    if (!orderSnapshot.exists || orderSnapshot.get("assignmentVersion") !== "v1" ||
+        orderSnapshot.get("orderModuleType") !== "coreTailoring") {
+      throw new functions.https.HttpsError("not-found", "The tailoring order could not be found.");
+    }
+    const order = orderSnapshot.data() || {};
+    if (order.measurementPartnerAccountId !== accountId || order.measurementPartnerProfileId !== profileId) {
+      throw new functions.https.HttpsError("permission-denied", "This order is not assigned to your Measurement Partner profile.");
+    }
+    if (order.status === "cancelled" || order.status === "delivered" ||
+        ["inStitching", "qcPending", "qcPassed", "readyForPickup", "outForDelivery"].includes(text(order.status)) ||
+        !["advancePaid", "fullyPaid"].includes(text(order.paymentStatus)) ||
+        order.measurementSubmissionStatus === "completed") {
+      throw new functions.https.HttpsError("failed-precondition", "This order can no longer be rejected from the measurement stage.");
+    }
+    const paidAmount = text(order.paymentStatus) === "fullyPaid" ?
+      Math.max(0, Number(order.amountPaid || order.price || 0)) :
+      Math.max(0, Number(order.amountPaid || 0));
+    refundDue = money(paidAmount);
+    const materialWasCollected = ["collectedFromCustomer", "receivedAtTailor"].includes(text(order.inboundPickupStatus));
+    // Every partner rejection must be visible to Admin / Helpdesk, including
+    // cases where no advance was captured and no fabric has been collected.
+    const requiresHelpdeskTicket = true;
+    const now = SERVER_TIMESTAMP;
+    transaction.update(orderRef, {
+      status: "cancelled",
+      assignmentStatus: "cancelled",
+      adminQueueReason: "measurement_partner_rejected_material",
+      cancelledAt: now,
+      cancelledBy: "measurementPartner",
+      measurementPartnerRejectionNote: note,
+      measurementPartnerRejectedAt: now,
+      measurementPartnerRejectedByAccountId: accountId,
+      measurementPartnerRejectedByProfileId: profileId,
+      cancellationFeePercent: 0,
+      cancellationFeeAmount: 0,
+      cancellationRefundDue: refundDue,
+      cancellationFeeOutstanding: 0,
+      cancellationFeeWaived: true,
+      cancellationRefundStatus: refundDue > 0 ? "pending_helpdesk_review" : "not_required",
+      materialReturnStatus: materialWasCollected ? "pending" : "not_required",
+      ...(!materialWasCollected ? {
+        inboundPickupStatus: "cancelled",
+        inboundPickupPartnerType: admin.firestore.FieldValue.delete(),
+        inboundPickupPartnerAccountId: admin.firestore.FieldValue.delete(),
+        inboundPickupPartnerProfileId: admin.firestore.FieldValue.delete(),
+        inboundPickupAssignedAt: admin.firestore.FieldValue.delete(),
+      } : {}),
+      ...(requiresHelpdeskTicket ? {measurementRejectionTicketId: refundTicketRef.id} : {}),
+      updatedAt: now,
+    });
+    transaction.set(eventRefFor(orderId), eventData("measurement_partner_rejected_material", "measurementPartner", {
+      accountId,
+      profileId,
+      note,
+      amountPaid: refundDue,
+      refundDue,
+      refundStatus: refundDue > 0 ? "pending_helpdesk_review" : "not_required",
+      materialReturnStatus: materialWasCollected ? "pending" : "not_required",
+    }));
+    if (requiresHelpdeskTicket) {
+      const customerName = text(order.personName || order.clientName || order.customerName || "Customer");
+      const reasonParts = [
+        `Measurement Partner rejected tailoring order ${text(order.orderTrackingId) || orderId} because the available material is not sufficient for stitching.`,
+        `Partner note: ${note}`,
+        refundDue > 0 ? `Review the ₹${refundDue.toFixed(2)} refund.` : "No advance was recorded for refund.",
+        ["collectedFromCustomer", "receivedAtTailor"].includes(text(order.inboundPickupStatus)) ? "Material has already been collected; coordinate its return to the Customer." : "",
+      ].filter(Boolean).join("\n\n");
+      transaction.set(refundTicketRef, {
+        customerUid: text(order.customerId || order.customerUid),
+        customerName,
+        category: "Tailoring issue",
+        subject: `Measurement Partner rejected order ${text(order.orderTrackingId) || orderId}`.slice(0, 100),
+        message: reasonParts,
+        linkedOrderId: orderId,
+        linkedOrderType: "tailoring",
+        assignedTeam: refundDue > 0 ? "payments" : "measurements",
+        status: "Open",
+        source: "measurement_partner_rejection",
+        languageCode: "en",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  });
+  return {status: "rejected", refundDue, refundStatus: refundDue > 0 ? "pending_helpdesk_review" : "not_required"};
 }
 
 function videoAppointmentEventId(orderId) {
@@ -3764,10 +4797,11 @@ async function scheduleVideoMeasurementAppointment(data, context) {
   const accountId = text(data && data.accountId);
   const profileId = text(data && data.profileId);
   const orderId = text(data && data.orderId);
+  const acceptOnly = data && data.acceptOnly === true;
   const appointmentAtText = text(data && data.appointmentAt);
   const appointmentAt = appointmentAtText ? new Date(appointmentAtText) : null;
-  if (!accountId || !profileId || !orderId || !appointmentAt || Number.isNaN(appointmentAt.getTime()) ||
-      appointmentAt <= new Date()) {
+  if (!accountId || !profileId || !orderId || (!acceptOnly &&
+      (!appointmentAt || Number.isNaN(appointmentAt.getTime()) || appointmentAt <= new Date()))) {
     throw new functions.https.HttpsError("invalid-argument", "Choose a future appointment date and time.");
   }
   const accountRef = db.collection("accounts").doc(accountId);
@@ -3790,6 +4824,36 @@ async function scheduleVideoMeasurementAppointment(data, context) {
       order.assignmentStatus !== "finalized" || !["advancePaid", "fullyPaid"].includes(order.paymentStatus) ||
       order.status === "cancelled" || !measurementPartnerSupportsMethod(partnerProfile, "video_appointment")) {
     throw new functions.https.HttpsError("failed-precondition", "This order no longer needs a video measurement appointment.");
+  }
+  if (acceptOnly) {
+    await db.runTransaction(async (transaction) => {
+      const [latestAccount, latestProfile, latestSnapshot] = await Promise.all([
+        transaction.get(accountRef), transaction.get(profileRef), transaction.get(orderRef),
+      ]);
+      const latest = latestSnapshot.data() || {};
+      if (!latestAccount.exists || latestAccount.get("mobileE164") !== context.auth.token.phone_number ||
+          !latestProfile.exists || !profileIsApprovedMeasurementPartner(latestProfile.data() || {}) ||
+          !latestSnapshot.exists || latest.measurementMethod !== "video_appointment" ||
+          latest.measurementPartnerAccountId !== accountId || latest.measurementPartnerProfileId !== profileId ||
+          latest.assignmentStatus !== "finalized" || latest.status === "cancelled" ||
+          !["advancePaid", "fullyPaid"].includes(latest.paymentStatus) ||
+          latest.measurementStatus === "completed" || latest.measurementSubmissionStatus === "completed") {
+        throw new functions.https.HttpsError("failed-precondition", "This video measurement request changed before it could be accepted.");
+      }
+      if (!latest.measurementPartnerAcceptedAt) {
+        transaction.update(orderRef, {
+          measurementPartnerAcceptedAt: SERVER_TIMESTAMP,
+          measurementStatus: "accepted",
+          updatedAt: SERVER_TIMESTAMP,
+        });
+        transaction.set(eventRefFor(orderId), eventData("measurement_partner_assignment_accepted", "measurementPartner", {
+          accountId,
+          profileId,
+          method: "video_appointment",
+        }));
+      }
+    });
+    return {status: "accepted"};
   }
   const oldAppointmentAt = dateMillis(order.measurementAppointmentAt);
   if (oldAppointmentAt === appointmentAt.getTime() && text(order.measurementAppointmentLink) &&
@@ -3837,13 +4901,22 @@ async function scheduleVideoMeasurementAppointment(data, context) {
       }
       transaction.update(orderRef, {
         measurementAppointmentAt: admin.firestore.Timestamp.fromDate(appointmentAt),
+        measurementAppointmentWindow: admin.firestore.FieldValue.delete(),
         measurementAppointmentLink: calendarResult.link,
         measurementAppointmentCalendarEventId: calendarResult.eventId,
         measurementAppointmentStatus: "scheduled",
         measurementAppointmentScheduledAt: SERVER_TIMESTAMP,
+        measurementPartnerAcceptedAt: latest.measurementPartnerAcceptedAt || SERVER_TIMESTAMP,
         measurementStatus: "appointment_scheduled",
         updatedAt: SERVER_TIMESTAMP,
       });
+      if (!latest.measurementPartnerAcceptedAt) {
+        transaction.set(eventRefFor(orderId), eventData("measurement_partner_assignment_accepted", "measurementPartner", {
+          accountId,
+          profileId,
+          method: "video_appointment",
+        }));
+      }
       transaction.set(eventRefFor(orderId), eventData("measurement_partner_appointment_scheduled", "measurementPartner", {
         accountId,
         profileId,
@@ -3859,6 +4932,14 @@ async function scheduleVideoMeasurementAppointment(data, context) {
     throw new functions.https.HttpsError("internal", "The meeting was created, but the appointment could not be saved. Please retry.");
   }
 
+  try {
+    await assignInboundFulfillment(orderId);
+  } catch (error) {
+    console.error("Could not route Customer fabric pickup after video appointment", {
+      orderId,
+      message: error && error.message ? error.message : String(error),
+    });
+  }
   const notificationResult = await sendVideoMeasurementNotifications({
     order: latestOrder || order,
     partnerAccount,
@@ -4036,6 +5117,7 @@ async function submitMeasurementPartnerMeasurements(data, context) {
       deliveryPincode: normalizedPincode(order.deliveryPincode || deliveryLocation.pincode || order.pincode),
       measurementMethod: text(order.measurementMethod),
       measurementAppointmentAt: order.measurementAppointmentAt || null,
+      measurementAppointmentWindow: text(order.measurementAppointmentWindow),
       measurementNotes: text(order.measurementNotes),
       measurementCriteria: criteria,
       measurementSubmittedValues: values,
@@ -4095,17 +5177,15 @@ async function getCustomerOrderPartnerContacts(data, context) {
     accountId: text(order.inboundPickupPartnerAccountId),
     profileId: text(order.inboundPickupPartnerProfileId),
   } : {accountId: "", profileId: ""};
-  const [tailorPhone, measurementPartnerPhone, pickupPartnerPhone, deliveryPartnerPhone] = await Promise.all([
-    partnerProfilePhone(tailorTarget.accountId, tailorTarget.profileId),
-    partnerProfilePhone(measurementTarget.accountId, measurementTarget.profileId),
-    partnerProfilePhone(pickupTarget.accountId, pickupTarget.profileId),
-    partnerProfilePhone(deliveryTarget.accountId, deliveryTarget.profileId),
-  ]);
   return {
-    tailorPhone,
-    measurementPartnerPhone,
-    pickupPartnerPhone,
-    deliveryPartnerPhone,
+    tailorAssigned: Boolean(tailorTarget.accountId && tailorTarget.profileId),
+    measurementPartnerAssigned: Boolean(measurementTarget.accountId && measurementTarget.profileId),
+    pickupPartnerAssigned: hasInboundPartner,
+    pickupIsMeasurementPartner: hasInboundPartner &&
+      text(order.inboundPickupPartnerType) === "measurementPartner" &&
+      text(order.inboundPickupPartnerAccountId) === measurementTarget.accountId &&
+      text(order.inboundPickupPartnerProfileId) === measurementTarget.profileId,
+    deliveryPartnerAssigned: hasOutboundPartner,
   };
 }
 
@@ -4138,6 +5218,13 @@ function buildGarmentRecordSnapshot(orderId, order, publishedAt) {
   const draft = asMap(order.garmentRecordDraft);
   const orderMeasurements = asMap(order.measurements);
   const submittedMeasurements = asMap(order.measurementSubmittedValues);
+  const customerFabricAssets = asMap(order.customerFabricAssets);
+  const instructionMedia = Array.isArray(order.instructionMedia) ?
+    order.instructionMedia.filter((item) => item && typeof item === "object").map((item) => ({
+      kind: text(item.kind || item.type),
+      label: text(item.label || item.title),
+      url: text(item.downloadUrl || item.url),
+    })) : [];
   const composition = text(draft.fiberComposition);
   const compositionSource = composition ? text(draft.compositionSource) || "not_provided" : "not_provided";
   const careInstructions = text(draft.careInstructions) || defaultGarmentCareGuidance(
@@ -4155,6 +5242,8 @@ function buildGarmentRecordSnapshot(orderId, order, publishedAt) {
     designImageUrl: text(order.designImageUrl || order.designTemplateImageUrl || order.designImage),
     fit: text(order.fit),
     accentColorHex: text(order.accentColorHex),
+    customerInstructions: text(order.notes || order.customerNotes || order.designDescription || order.designNotes),
+    instructionMedia,
     material: {
       customerSelection: text(order.fabricChoice || order.fabricType || order.materialType || order.materialName),
       customerDescription: text(order.fabricDescription || order.materialDescription || order.fabricNotes),
@@ -4164,6 +5253,7 @@ function buildGarmentRecordSnapshot(orderId, order, publishedAt) {
       careInstructions,
       careInstructionsSource: text(draft.careInstructions) ? "tailor_qc" : "conservative_template",
       careGuidanceVersion: "care-v1",
+      customerFabricAssets,
       pickupPhotoPath: text(order.inboundPickupPhotoPath),
     },
     constructionNotes: text(draft.constructionNotes),
@@ -4208,7 +5298,7 @@ function publicReportDate(value) {
   return text(value);
 }
 
-function publicGarmentRecordHtml(order, pickupPhotoUrl) {
+function publicGarmentRecordHtml(order, pickupPhotoUrl, customerFabricImages = []) {
   const record = asMap(order.garmentRecord);
   const material = asMap(record.material);
   const trace = asMap(record.traceability);
@@ -4224,11 +5314,15 @@ function publicGarmentRecordHtml(order, pickupPhotoUrl) {
     return url ? `<figure><img src="${escapeHtml(url)}" alt="${escapeHtml(label)}"><figcaption>${escapeHtml(label)}</figcaption></figure>` : "";
   };
   const measuredRows = orderedMeasurements.map(([key, value]) => row(key, `${value} ${unit}`)).join("");
+  const customerFabricFigures = customerFabricImages.map((asset) =>
+    image(text(asset.label) || "Customer fabric reference", asset.url)).join("");
+  const instructionMediaSummary = Array.isArray(record.instructionMedia) ?
+    record.instructionMedia.map((item) => [text(item.kind), text(item.label)].filter(Boolean).join(" · ")).filter(Boolean).join(", ") : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>SuiSakhi Garment DNA Report</title><style>
     :root{color-scheme:light;font-family:Arial,sans-serif;color:#201b31;background:#f7f6fc}body{margin:0;padding:24px 14px 40px}.page{max-width:760px;margin:auto}.brand{color:#5c35e5;font-weight:700;letter-spacing:.04em}.card{background:#fff;border:1px solid #e7e3f2;border-radius:18px;padding:20px;margin:14px 0;box-shadow:0 3px 14px #21143d0a}h1{font-size:25px;margin:8px 0}h2{font-size:19px;margin:0 0 12px}.muted{color:#706b80}.row{display:grid;grid-template-columns:minmax(145px, .7fr) 1.3fr;gap:12px;padding:9px 0;border-bottom:1px solid #f0eef5}.row:last-child{border:0}.row span{overflow-wrap:anywhere}figure{margin:14px 0 0}img{display:block;width:100%;max-height:300px;object-fit:contain;border-radius:12px;background:#f7f6fc}figcaption{font-size:13px;color:#706b80;margin-top:5px}.note{font-size:13px;line-height:1.55;color:#706b80}.badge{display:inline-block;background:#eeeafe;color:#5430cc;padding:7px 11px;border-radius:99px;font-size:13px}@media(max-width:480px){body{padding:16px 10px 28px}.card{padding:16px}.row{grid-template-columns:1fr;gap:4px}}
     </style></head><body><main class="page"><div class="brand">SuiSakhi · GARMENT DNA REPORT</div><h1>${escapeHtml(text(record.garmentType) || "Tailored garment")}</h1><span class="badge">Order ${escapeHtml(text(record.recordId) || "")}</span>
-    <section class="card"><h2>Garment and design</h2>${row("Occasion", record.occasion)}${row("Selected design", record.designTitle)}${row("Design notes", record.designDescription)}${image("Selected design reference", record.designImageUrl)}</section>
-    <section class="card"><h2>Material and care</h2>${row("Customer material selection", material.customerSelection)}${row("Customer material details", material.customerDescription)}${row("Fibre composition", material.fiberComposition)}${row("Composition source", material.compositionSource)}${row("Care guidance", material.careInstructions)}${image("Customer material reference", material.customerReferenceImageUrl)}${image("Optional pickup material photo", pickupPhotoUrl)}</section>
+    <section class="card"><h2>Garment and design</h2>${row("Occasion", record.occasion)}${row("Selected design", record.designTitle)}${row("Design notes", record.designDescription)}${row("Customer instructions", record.customerInstructions)}${row("Customer voice / video references", instructionMediaSummary)}${image("Selected design reference", record.designImageUrl)}</section>
+    <section class="card"><h2>Material and care</h2>${row("Customer material selection", material.customerSelection)}${row("Customer material details", material.customerDescription)}${row("Fibre composition", material.fiberComposition)}${row("Composition source", material.compositionSource)}${row("Care guidance", material.careInstructions)}${image("Customer material reference", material.customerReferenceImageUrl)}${customerFabricFigures}${image("Collected material photo", pickupPhotoUrl)}</section>
     <section class="card"><h2>Tailor quality check</h2>${row("Fit", record.fit)}${row("Construction / finishing", record.constructionNotes)}${row("Quality check", record.qualityCheckNotes)}${measuredRows || `<p class="muted">No measurements were recorded.</p>`}</section>
     <section class="card"><h2>Order traceability</h2>${row("Ordered", publicReportDate(trace.orderedAt))}${row("Collected", publicReportDate(trace.collectedAt))}${row("Received by Tailor", publicReportDate(trace.receivedAtTailorAt))}${row("Delivered", publicReportDate(trace.deliveredAt))}</section>
     <p class="note">${escapeHtml(text(record.evidenceNote))}</p></main></body></html>`;
@@ -4298,7 +5392,39 @@ async function viewPublicGarmentRecord(req, res) {
         console.warn("Optional pickup photo could not be added to the public report", error);
       }
     }
-    return res.status(200).set("Content-Type", "text/html; charset=utf-8").send(publicGarmentRecordHtml(order, pickupPhotoUrl));
+    const customerAssets = asMap(material.customerFabricAssets);
+    const customerUid = text(order.customerId || order.customerUid);
+    const assetPrefix = `customer_fabrics/${customerUid}/orders/${snapshot.id}/`;
+    const rawPhoto = asMap(customerAssets.fabricPhoto);
+    const rawPreviews = Array.isArray(customerAssets.previews) ? customerAssets.previews.map(asMap) : [];
+    const selectedPreview = asMap(customerAssets.selectedPreview);
+    const requestedAssets = [
+      ...(text(rawPhoto.storagePath) ? [{path: text(rawPhoto.storagePath), label: "Customer fabric photo"}] : []),
+      ...rawPreviews.map((asset, index) => ({
+        path: text(asset.storagePath),
+        label: text(asset.viewType) ? `Customer-selected design · ${text(asset.viewType)}` : `Customer-selected design · view ${index + 1}`,
+      })),
+      ...(!rawPreviews.length && text(selectedPreview.storagePath) ? [{
+        path: text(selectedPreview.storagePath), label: "Customer-selected design preview",
+      }] : []),
+    ];
+    const customerFabricImages = (await Promise.all(requestedAssets.map(async (asset) => {
+      if (!asset.path.startsWith(assetPrefix) || asset.path.includes("..")) return null;
+      try {
+        const bucket = admin.storage().bucket();
+        const file = bucket.file(asset.path);
+        const [metadata] = await file.getMetadata();
+        const tokens = text(asMap(metadata.metadata).firebaseStorageDownloadTokens);
+        const url = tokens ?
+          `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/${encodeURIComponent(asset.path)}?alt=media&token=${encodeURIComponent(tokens.split(",")[0])}` :
+          (await file.getSignedUrl({action: "read", expires: Date.now() + 5 * 60 * 1000}))[0];
+        return {url, label: asset.label};
+      } catch (_) {
+        return null;
+      }
+    }))).filter(Boolean);
+    return res.status(200).set("Content-Type", "text/html; charset=utf-8").send(
+        publicGarmentRecordHtml(order, pickupPhotoUrl, customerFabricImages));
   } catch (error) {
     console.error("Public garment record lookup failed", error);
     return res.status(500).send("The report could not be loaded. Please try again later.");
@@ -4381,7 +5507,7 @@ async function advanceProductionDeliveryOrder(data, context) {
   const action = text(data && data.action);
   const suppliedDeliveryPin = text(data && data.deliveryPin);
   const pickupPhotoPath = text(data && data.pickupPhotoPath);
-  if (!accountId || !profileId || !orderId || !["accept", "delivered", "collectInbound", "declineInbound", "declineOutbound"].includes(action)) {
+  if (!accountId || !profileId || !orderId || !["accept", "delivered", "collectInbound", "declineInbound", "declineOutbound", "confirmOutboundHandover"].includes(action)) {
     throw new functions.https.HttpsError("invalid-argument", "Partner profile, order, and handover action are required.");
   }
   if (pickupPhotoPath && action !== "collectInbound") {
@@ -4433,6 +5559,29 @@ async function advanceProductionDeliveryOrder(data, context) {
     const order = orderSnapshot.data() || {};
     if (!orderSnapshot.exists || order.assignmentVersion !== "v1" || order.assignmentStatus !== "finalized") {
       throw new functions.https.HttpsError("failed-precondition", "This is not a finalized production order.");
+    }
+    if (action === "confirmOutboundHandover") {
+      if (partnerType !== "tailor" || order.assignedTailorAccountId !== accountId ||
+          order.assignedTailorProfileId !== profileId || order.status !== "outForDelivery" ||
+          order.outboundHandoverStatus !== "in_transit" ||
+          !["measurementPartner", "deliveryPartner"].includes(text(order.outboundHandoverPartnerType))) {
+        throw new functions.https.HttpsError("failed-precondition", "Confirm the handoff after the assigned delivery Partner accepts and collects the garment.");
+      }
+      if (order.outboundHandoverHandedOverAt) return;
+      transaction.update(orderRef, {
+        outboundHandoverHandedOverAt: SERVER_TIMESTAMP,
+        outboundHandoverHandedOverByAccountId: accountId,
+        outboundHandoverHandedOverByProfileId: profileId,
+        updatedAt: SERVER_TIMESTAMP,
+      });
+      transaction.set(eventRefFor(orderId), eventData("outbound_handover_confirmed_by_tailor", "tailor", {
+        accountId,
+        profileId,
+        deliveryPartnerAccountId: text(order.outboundHandoverPartnerAccountId),
+        deliveryPartnerProfileId: text(order.outboundHandoverPartnerProfileId),
+        deliveryPartnerType: text(order.outboundHandoverPartnerType),
+      }));
+      return;
     }
     if (action === "declineInbound") {
       if (!["advancePaid", "fullyPaid"].includes(order.paymentStatus) ||
@@ -4486,10 +5635,13 @@ async function advanceProductionDeliveryOrder(data, context) {
           order.inboundPickupPartnerProfileId !== profileId) {
         throw new functions.https.HttpsError("permission-denied", "This pickup is not assigned to your Partner profile.");
       }
+      if (!measurementPartnerCanCollectInboundPickup(order, partnerType, accountId, profileId)) {
+        throw new functions.https.HttpsError("failed-precondition", "Accept the measurement request before confirming pickup collection.");
+      }
       const eligible = partnerType === "tailor" ?
         tailorCanFulfill(profile, "inbound") && profileCoversOrder(profile, order) :
-        partnerType === "measurementPartner" ? measurementPartnerCanFulfill(profile, "inbound", order) :
-        deliveryPartnerCanFulfill(profile, "inbound", order);
+        partnerType === "measurementPartner" ? measurementPartnerCanHandleDelivery(profile, "inbound", order, false) :
+        deliveryPartnerCanFulfill(profile, "inbound", order, false);
       if (!eligible) {
         throw new functions.https.HttpsError("failed-precondition", "This Partner profile is no longer eligible for the pickup area or service.");
       }
@@ -4551,8 +5703,8 @@ async function advanceProductionDeliveryOrder(data, context) {
       }
       const eligible = partnerType === "tailor" ?
         tailorCanFulfill(profile, "outbound") && profileCoversOrder(profile, order) :
-        partnerType === "measurementPartner" ? measurementPartnerCanFulfill(profile, "outbound", order) :
-        deliveryPartnerCanFulfill(profile, "outbound", order);
+        partnerType === "measurementPartner" ? measurementPartnerCanHandleDelivery(profile, "outbound", order, false) :
+        deliveryPartnerCanFulfill(profile, "outbound", order, false);
       if (!eligible) {
         throw new functions.https.HttpsError("failed-precondition", "This Partner profile is no longer eligible for the delivery area or service.");
       }
@@ -4810,6 +5962,155 @@ async function expireCustomerDecision(orderId) {
   });
 }
 
+function hasCoreTailoringMedia(order, orderId) {
+  const customerUid = tailoringOrderCustomerUid(order);
+  if (!customerUid || !(order.orderModuleType === "coreTailoring" || order.assignmentVersion === "v1")) {
+    return false;
+  }
+  const prefix = `order_instruction_media/${customerUid}/orders/${orderId}/`;
+  return Array.isArray(order.instructionMedia) && order.instructionMedia.some((item) =>
+    text(item && item.storagePath).startsWith(prefix),
+  );
+}
+
+async function tailoringAuthUidForProfile(accountId, profileId) {
+  if (!accountId || !profileId) return "";
+  const users = await db.collection("users").where("accountId", "==", accountId).get();
+  const match = users.docs.find((snapshot) => text(snapshot.get("activeProfileId")) === profileId);
+  return match ? match.id : "";
+}
+
+async function syncOrderInstructionMediaAccess(orderId) {
+  const orderRef = db.collection("orders").doc(orderId);
+  const stateRef = db.collection("order_assignment_state").doc(orderId);
+  const accessRef = db.collection("order_instruction_media_access").doc(orderId);
+  const [orderSnapshot, stateSnapshot, adminConfig, supportConfig] = await Promise.all([
+    orderRef.get(),
+    stateRef.get(),
+    db.doc("config/admin").get(),
+    db.doc("config/support").get(),
+  ]);
+  if (!orderSnapshot.exists) {
+    await accessRef.delete().catch(() => {});
+    return false;
+  }
+
+  const order = orderSnapshot.data() || {};
+  if (!hasCoreTailoringMedia(order, orderId)) {
+    await accessRef.delete().catch(() => {});
+    return false;
+  }
+
+  const state = stateSnapshot.exists ? stateSnapshot.data() || {} : {};
+  let tailorTarget = null;
+  const activeCandidate = asMap(state.activeCandidate);
+  if (state.status === "offered" && text(activeCandidate.accountId) && text(activeCandidate.profileId)) {
+    tailorTarget = activeCandidate;
+  } else if (order.status !== "cancelled" && text(order.assignedTailorAccountId) &&
+      text(order.assignedTailorProfileId) &&
+          !["offered", "searching", "queued_for_dispatch", "needs_admin_follow_up", "cancelled"]
+          .includes(text(order.assignmentStatus))) {
+    tailorTarget = {
+      accountId: text(order.assignedTailorAccountId),
+      profileId: text(order.assignedTailorProfileId),
+    };
+  }
+
+  const tailorUid = tailorTarget
+    ? await tailoringAuthUidForProfile(text(tailorTarget.accountId), text(tailorTarget.profileId))
+    : "";
+  const adminUids = adminConfig.get("adminUids");
+  const supportUids = supportConfig.get("supportUids");
+  const supportPhones = supportConfig.get("supportPhones");
+  await accessRef.set({
+    orderId,
+    customerUid: tailoringOrderCustomerUid(order),
+    tailorUid,
+    adminUids: Array.isArray(adminUids) ? adminUids.filter((uid) => typeof uid === "string") : [],
+    supportUids: Array.isArray(supportUids) ? supportUids.filter((uid) => typeof uid === "string") : [],
+    supportPhones: Array.isArray(supportPhones) ? supportPhones.filter((phone) => typeof phone === "string") : [],
+    updatedAt: SERVER_TIMESTAMP,
+  });
+  return true;
+}
+
+async function runWithConcurrency(items, concurrency, callback) {
+  let next = 0;
+  await Promise.all(Array.from({length: Math.min(concurrency, items.length)}, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      await callback(items[index]);
+    }
+  }));
+}
+
+async function syncOrderInstructionMediaAccessForTailor(accountId, profileId) {
+  const [assignedOrders, candidateStates] = await Promise.all([
+    db.collection("orders")
+        .where("assignedTailorAccountId", "==", accountId)
+        .where("assignedTailorProfileId", "==", profileId).get(),
+    db.collection("order_assignment_state")
+        .where("activeCandidate.accountId", "==", accountId).get(),
+  ]);
+  const orderIds = new Set(assignedOrders.docs.map((snapshot) => snapshot.id));
+  for (const stateSnapshot of candidateStates.docs) {
+    const state = stateSnapshot.data() || {};
+    const candidate = asMap(state.activeCandidate);
+    if (state.status === "offered" && text(candidate.profileId) === profileId) {
+      orderIds.add(stateSnapshot.id);
+    }
+  }
+  await runWithConcurrency([...orderIds], 8, syncOrderInstructionMediaAccess);
+  return orderIds.size;
+}
+
+async function syncAllOrderInstructionMediaAccess() {
+  const [coreOrders, versionedOrders] = await Promise.all([
+    db.collection("orders").where("orderModuleType", "==", "coreTailoring").get(),
+    db.collection("orders").where("assignmentVersion", "==", "v1").get(),
+  ]);
+  const orderIds = new Set([...coreOrders.docs, ...versionedOrders.docs].map((snapshot) => snapshot.id));
+  await runWithConcurrency([...orderIds], 8, syncOrderInstructionMediaAccess);
+  return orderIds.size;
+}
+
+function changedAny(before, after, fields) {
+  return fields.some((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null));
+}
+
+exports.onTailoringOrderMediaAccessChanged = functions.firestore
+    .document("orders/{orderId}").onWrite(async (change, context) => {
+      const before = change.before.exists ? change.before.data() || {} : {};
+      const after = change.after.exists ? change.after.data() || {} : {};
+      const mediaOrder = (order) => order.orderModuleType === "coreTailoring" || order.assignmentVersion === "v1";
+      if (!mediaOrder(before) && !mediaOrder(after)) return null;
+      if (change.before.exists && change.after.exists && !changedAny(before, after, [
+        "instructionMedia", "customerId", "customerUid", "assignmentStatus", "assignedTailorAccountId",
+        "assignedTailorProfileId", "status",
+      ])) return null;
+      await syncOrderInstructionMediaAccess(context.params.orderId);
+      return null;
+    });
+
+exports.onTailoringAssignmentMediaAccessChanged = functions.firestore
+    .document("order_assignment_state/{orderId}").onWrite(async (change, context) => {
+      const before = change.before.exists ? change.before.data() || {} : {};
+      const after = change.after.exists ? change.after.data() || {} : {};
+      if (change.before.exists && change.after.exists && !changedAny(before, after, [
+        "status", "activeCandidate", "assignedTailor", "customerUid",
+      ])) return null;
+      await syncOrderInstructionMediaAccess(context.params.orderId);
+      return null;
+    });
+
+exports.onTailoringMediaOperatorConfigChanged = functions.firestore
+    .document("config/{configId}").onWrite(async (change, context) => {
+      if (!["admin", "support"].includes(context.params.configId)) return null;
+      await syncAllOrderInstructionMediaAccess();
+      return null;
+    });
+
 exports.onCoreTailoringOrderCreated = functions.runWith({failurePolicy: true})
     .firestore.document("orders/{orderId}").onCreate(async (snapshot, context) => {
   const orderId = context.params.orderId;
@@ -4818,14 +6119,27 @@ exports.onCoreTailoringOrderCreated = functions.runWith({failurePolicy: true})
 
 exports.onTailorAvailabilityChanged = functions.firestore
     .document("accounts/{accountId}/profiles/{profileId}")
-    .onUpdate(async (change) => {
+    .onUpdate(async (change, context) => {
       const before = change.before.data() || {};
       const after = change.after.data() || {};
       if (after.role !== "partner" || after.partnerType !== "tailor" ||
           before.availabilityStatus === "available" || after.availabilityStatus !== "available") {
         return null;
       }
-      await resumeQueuedAssignments();
+      const accountId = context.params.accountId;
+      const profileId = context.params.profileId;
+      const [mediaSync, assignmentResume] = await Promise.allSettled([
+        syncOrderInstructionMediaAccessForTailor(accountId, profileId),
+        resumeQueuedAssignments(),
+      ]);
+      if (mediaSync.status === "rejected") {
+        console.error("Could not refresh Tailor instruction-media access", {
+          accountId,
+          profileId,
+          error: mediaSync.reason,
+        });
+      }
+      if (assignmentResume.status === "rejected") throw assignmentResume.reason;
       return null;
     });
 
@@ -4835,15 +6149,26 @@ exports.completeSandboxOrderAdvance = functions.https.onCall(completeSandboxPaym
 exports.cancelCoreTailoringOrder = functions.https.onCall(cancelCoreTailoringOrder);
 exports.cancelQuickCareOrder = functions.https.onCall(cancelQuickCareOrder);
 exports.waiveOrderCancellationFee = functions.https.onCall(waiveOrderCancellationFee);
+exports.adjustOrderCancellationFee = functions.https.onCall(adjustOrderCancellationFee);
 exports.completeSandboxOrderBalance = functions.https.onCall(completeSandboxBalancePayment);
 exports.advanceProductionTailorOrderStatus = functions.https.onCall(advanceProductionTailorOrderStatus);
+exports.saveTailoringOrderInstruction = functions
+    .runWith({ enforceAppCheck: true })
+    .https.onCall(saveTailoringOrderInstruction);
+exports.acknowledgeTailoringOrderInstruction = functions.https.onCall(acknowledgeTailoringOrderInstruction);
+exports.getTailoringOrderInstructionMediaUrl =
+    functions.https.onCall(getTailoringOrderInstructionMediaUrl);
+exports.getTailoringInstructionAudioUrl = functions.https.onCall(getTailoringInstructionAudioUrl);
 exports.saveTailorFabricRequirementReview = functions.https.onCall(saveTailorFabricRequirementReview);
 exports.confirmCustomerFabricShortfall = functions.https.onCall(confirmCustomerFabricShortfall);
 exports.confirmTailorProductionTask = functions.https.onCall(confirmTailorProductionTask);
 exports.getMeasurementPartnerCandidates = functions.https.onCall(getMeasurementPartnerCandidates);
+exports.getAdminMeasurementPartnerCandidates = functions.https.onCall(getAdminMeasurementPartnerCandidates);
+exports.assignAdminMeasurementPartner = functions.https.onCall(assignAdminMeasurementPartner);
 exports.saveTailorMeasurementPlan = functions.https.onCall(saveTailorMeasurementPlan);
 exports.getMeasurementPartnerAssignments = functions.https.onCall(getMeasurementPartnerAssignments);
 exports.setMeasurementPartnerAppointment = functions.https.onCall(setMeasurementPartnerAppointment);
+exports.rejectMeasurementPartnerOrder = functions.https.onCall(rejectMeasurementPartnerOrder);
 exports.scheduleVideoMeasurementAppointment = functions
     .runWith({timeoutSeconds: 120, secrets: [GOOGLE_CALENDAR_OAUTH_SECRET]})
     .https.onCall(scheduleVideoMeasurementAppointment);

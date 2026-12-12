@@ -11,10 +11,7 @@ class StoreProductCategory {
     'Ready-to-wear',
   );
   static const fabric = StoreProductCategory('fabric', 'Fabric');
-  static const accessories = StoreProductCategory(
-    'accessories',
-    'Accessories',
-  );
+  static const accessories = StoreProductCategory('accessories', 'Accessories');
   static const kidsFashion = StoreProductCategory(
     'kids_fashion',
     'Kids fashion',
@@ -63,6 +60,9 @@ class StoreProduct {
     this.fabricComposition = '',
     this.fabricWidth = '',
     this.minimumQuantity = 1,
+    this.fashionStoreEnabled = true,
+    this.fashionStoreOrderMode = 'enquiry',
+    this.lastMarketplaceOrderId,
     this.sizes = const [],
     this.colors = const [],
     this.images = const [],
@@ -88,6 +88,9 @@ class StoreProduct {
   final String fabricComposition;
   final String fabricWidth;
   final int minimumQuantity;
+  final bool fashionStoreEnabled;
+  final String fashionStoreOrderMode;
+  final String? lastMarketplaceOrderId;
   final List<String> sizes;
   final List<String> colors;
   final List<StoreProductImage> images;
@@ -99,13 +102,19 @@ class StoreProduct {
 
   double get displayPrice => discountPriceInr ?? priceInr;
 
+  bool get visibleInFashionStore => fashionStoreEnabled;
+
+  bool get allowsDirectOrder =>
+      fashionStoreEnabled && fashionStoreOrderMode == 'direct_order';
+
   factory StoreProduct.fromDoc(
     QueryDocumentSnapshot<Map<String, dynamic>> document,
-  ) {
-    final data = document.data();
+  ) => StoreProduct.fromMap(document.id, document.data());
+
+  factory StoreProduct.fromMap(String productId, Map<String, dynamic> data) {
     final rawImages = data['images'];
     return StoreProduct(
-      productId: document.id,
+      productId: productId,
       partnerAccountId: (data['partnerAccountId'] ?? '').toString(),
       partnerProfileId: (data['partnerProfileId'] ?? '').toString(),
       partnerType: (data['partnerType'] ?? '').toString(),
@@ -125,14 +134,21 @@ class StoreProduct {
       fabricComposition: (data['fabricComposition'] ?? '').toString(),
       fabricWidth: (data['fabricWidth'] ?? '').toString(),
       minimumQuantity: _integer(data['minimumQuantity'], fallback: 1),
+      fashionStoreEnabled: data['fashionStoreEnabled'] != false,
+      fashionStoreOrderMode: data['fashionStoreOrderMode'] == 'direct_order'
+          ? 'direct_order'
+          : 'enquiry',
+      lastMarketplaceOrderId: data['lastMarketplaceOrderId']?.toString(),
       sizes: _strings(data['sizes']),
       colors: _strings(data['colors']),
       images: rawImages is List
           ? rawImages
                 .whereType<Map>()
-                .map((image) => StoreProductImage.fromMap(
-                  Map<String, dynamic>.from(image),
-                ))
+                .map(
+                  (image) => StoreProductImage.fromMap(
+                    Map<String, dynamic>.from(image),
+                  ),
+                )
                 .where((image) => image.url.trim().isNotEmpty)
                 .toList(growable: false)
           : const [],
@@ -160,6 +176,9 @@ class StoreProduct {
     'fabricComposition': fabricComposition.trim(),
     'fabricWidth': fabricWidth.trim(),
     'minimumQuantity': minimumQuantity,
+    'fashionStoreEnabled': fashionStoreEnabled,
+    'fashionStoreOrderMode': fashionStoreOrderMode,
+    'lastMarketplaceOrderId': lastMarketplaceOrderId,
     'sizes': sizes,
     'colors': colors,
     'images': images.map((image) => image.toMap()).toList(growable: false),

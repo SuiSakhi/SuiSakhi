@@ -3,8 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
 import 'order_instruction_media_preview_dialog.dart';
 
-/// Opens customer-recorded tailoring instructions for the customer or assigned
-/// Tailor. Storage rules validate access before issuing each download URL.
+/// Opens customer-recorded tailoring instructions through Firebase Storage.
 class OrderInstructionMediaLinks extends StatefulWidget {
   const OrderInstructionMediaLinks({super.key, required this.media});
 
@@ -31,7 +30,8 @@ class _OrderInstructionMediaLinksState
           storagePath: storagePath,
         ),
       );
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Order instruction media dialog failed: ${error.runtimeType}');
       if (mounted) _message('Could not open this instruction recording.');
     } finally {
       if (mounted) setState(() => _opening.remove(storagePath));

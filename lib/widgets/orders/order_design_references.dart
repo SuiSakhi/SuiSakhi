@@ -11,10 +11,15 @@ class OrderDesignReferences extends StatefulWidget {
     super.key,
     required this.customerPreviews,
     this.originalCatalogueImageUrl,
+    this.originalImageLabel =
+        'Original monochrome catalogue design · tailor construction reference',
+    this.showOriginalAsPrimary = false,
   });
 
   final List<Map<String, dynamic>> customerPreviews;
   final String? originalCatalogueImageUrl;
+  final String originalImageLabel;
+  final bool showOriginalAsPrimary;
 
   @override
   State<OrderDesignReferences> createState() => _OrderDesignReferencesState();
@@ -85,9 +90,47 @@ class _OrderDesignReferencesState extends State<OrderDesignReferences> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (widget.showOriginalAsPrimary && originalUrl.isNotEmpty) ...[
+              Text(
+                'Design selected by customer',
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.textSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  height: 190,
+                  width: double.infinity,
+                  color: AppColors.background,
+                  child: Image.network(
+                    originalUrl,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) => const Center(
+                      child: Text('Selected design reference unavailable'),
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.originalImageLabel.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Text(
+                    widget.originalImageLabel,
+                    style: AppTextStyles.bodySmall.copyWith(
+                      color: AppColors.textHint,
+                    ),
+                  ),
+                ),
+              if (previews.isNotEmpty) const SizedBox(height: 10),
+            ],
             if (previews.isNotEmpty) ...[
               Text(
-                'Customer-selected design',
+                widget.showOriginalAsPrimary
+                    ? 'Customer fabric preview'
+                    : 'Customer-selected design',
                 style: AppTextStyles.bodySmall.copyWith(
                   color: AppColors.textSecondary,
                   fontWeight: FontWeight.w700,
@@ -162,7 +205,44 @@ class _OrderDesignReferencesState extends State<OrderDesignReferences> {
               const LinearProgressIndicator(minHeight: 2),
               const SizedBox(height: 8),
             ],
-            if (originalUrl.isNotEmpty) ...[
+            if (originalUrl.isNotEmpty &&
+                previews.isEmpty &&
+                !widget.showOriginalAsPrimary) ...[
+              Text(
+                'Design selected by customer',
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.textSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  height: 190,
+                  width: double.infinity,
+                  color: AppColors.background,
+                  child: Image.network(
+                    originalUrl,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) => const Center(
+                      child: Text('Selected design reference unavailable'),
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.originalImageLabel.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Text(
+                    widget.originalImageLabel,
+                    style: AppTextStyles.bodySmall.copyWith(
+                      color: AppColors.textHint,
+                    ),
+                  ),
+                ),
+            ] else if (originalUrl.isNotEmpty &&
+                !widget.showOriginalAsPrimary) ...[
               const SizedBox(height: 10),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
@@ -181,7 +261,7 @@ class _OrderDesignReferencesState extends State<OrderDesignReferences> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Original monochrome catalogue design · tailor construction reference',
+                      widget.originalImageLabel,
                       style: AppTextStyles.bodySmall.copyWith(
                         color: AppColors.textSecondary,
                       ),

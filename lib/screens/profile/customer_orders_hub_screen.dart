@@ -875,7 +875,9 @@ class _OrderCard extends StatelessWidget {
           Align(
             alignment: Alignment.centerRight,
             child: TextButton.icon(
-              onPressed: () => context.push('/orders?module=coreTailoring'),
+              onPressed: () => context.push(
+                '/orders?module=coreTailoring&orderId=${Uri.encodeComponent(order.id)}',
+              ),
               icon: const Icon(Icons.arrow_forward_rounded, size: 15),
               label: const Text('Full Details'),
               style: TextButton.styleFrom(

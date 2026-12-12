@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_state.dart';
+import '../../core/order_sorting.dart';
 import '../../services/customer_support_service.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../services/smart_assist_service.dart';
@@ -82,7 +83,7 @@ class CustomerHelpSupportScreen extends StatelessWidget {
                 const SizedBox(height: 10),
                 const _CustomerTickets(),
                 const SizedBox(height: 18),
-                const _SupportEmailCard(),
+                const _SupportContactCard(),
                 const SizedBox(height: 18),
                 const _SafetyNote(),
               ],
@@ -808,7 +809,7 @@ class _CustomerOrders extends StatelessWidget {
         );
       }
       final docs = [...snapshot.data!.docs]
-        ..sort((a, b) => _orderDate(b.data()).compareTo(_orderDate(a.data())));
+        ..sort((a, b) => compareOrderMapsNewestFirst(a.data(), b.data()));
       final active = docs.where((doc) => !_isClosed(doc.data())).toList();
       final shown = (active.isNotEmpty ? active : docs).take(4).toList();
       if (shown.isEmpty) {
@@ -951,7 +952,13 @@ class _OrderAwarenessCard extends StatelessWidget {
     final orderLabel = _orderLabel(id, data);
     final kind = _orderKind(data);
     final expected = _dateLabel(_expectedDate(data));
-    final tailor = _firstText(data, const ['assignedTailorName', 'tailorName']);
+    final tailorAssigned =
+        _firstText(data, const [
+          'assignedTailorAccountId',
+          'assignedTailorName',
+          'tailorName',
+        ]) !=
+        null;
     final closed = _isClosed(data);
 
     return Container(
@@ -987,7 +994,8 @@ class _OrderAwarenessCard extends StatelessWidget {
           _InfoLine(label: 'Current status', value: status),
           if (expected != null)
             _InfoLine(label: 'Expected completion', value: expected),
-          if (tailor != null) _InfoLine(label: 'Tailor', value: tailor),
+          if (tailorAssigned)
+            const _InfoLine(label: 'Partner', value: 'SuiSakhi Tailor Partner'),
           const SizedBox(height: 11),
           Wrap(
             spacing: 8,
@@ -2158,7 +2166,7 @@ class _AssistantSheetState extends State<_AssistantSheet> {
           .where('customerId', isEqualTo: widget.uid)
           .get();
       final orders = [...snapshot.docs]
-        ..sort((a, b) => _orderDate(b.data()).compareTo(_orderDate(a.data())));
+        ..sort((a, b) => compareOrderMapsNewestFirst(a.data(), b.data()));
       final active = orders.where((doc) => !_isClosed(doc.data())).toList();
       if (active.isEmpty) {
         return orders.isEmpty
@@ -2170,16 +2178,19 @@ class _AssistantSheetState extends State<_AssistantSheet> {
       final label = _orderLabel(doc.id, data);
       final status = _statusLabel(data['status']?.toString() ?? '');
       final expected = _dateLabel(_expectedDate(data));
-      final tailor = _firstText(data, const [
-        'assignedTailorName',
-        'tailorName',
-      ]);
+      final tailorAssigned =
+          _firstText(data, const [
+            'assignedTailorAccountId',
+            'assignedTailorName',
+            'tailorName',
+          ]) !=
+          null;
       return [
         'I can see $label.',
         'Current status: $status.',
         if (expected != null) 'Expected completion: $expected.',
         if (expected == null) 'No completion date is recorded yet.',
-        if (tailor != null) 'Tailor: $tailor.',
+        if (tailorAssigned) 'SuiSakhi Tailor Partner assigned.',
         'You can open Order Awareness to track it, request an address change, ask the team to contact the tailor, or raise an issue.',
       ].join('\n');
     } catch (_) {
@@ -2212,12 +2223,11 @@ class _AssistantSheetState extends State<_AssistantSheet> {
           .get();
       final matching =
           snapshot.docs.where((doc) {
-            if (isCare) return true;
-            final kind = _orderKind(doc.data()).toLowerCase();
-            return kind.contains(module);
-          }).toList()..sort(
-            (a, b) => _orderDate(b.data()).compareTo(_orderDate(a.data())),
-          );
+              if (isCare) return true;
+              final kind = _orderKind(doc.data()).toLowerCase();
+              return kind.contains(module);
+            }).toList()
+            ..sort((a, b) => compareOrderMapsNewestFirst(a.data(), b.data()));
       if (matching.isEmpty) {
         final service = module == 'care' ? 'garment-care' : 'rental';
         return 'I do not see a $service order in your order records yet. Open the Fashion Store to browse services, or report a booking issue with its reference.';
@@ -2459,8 +2469,25 @@ class _GarmentCareHelpTile extends StatelessWidget {
   );
 }
 
-class _SupportEmailCard extends StatelessWidget {
-  const _SupportEmailCard();
+class _SupportContactCard extends StatelessWidget {
+  const _SupportContactCard();
+
+  static Future<void> _open(BuildContext context, Uri uri) async {
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open this contact option.')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not open this contact option.')),
+        );
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) => Card(
@@ -2470,15 +2497,72 @@ class _SupportEmailCard extends StatelessWidget {
       borderRadius: BorderRadius.circular(16),
       side: const BorderSide(color: Color(0xFFECE8F3)),
     ),
-    child: ListTile(
-      leading: const CircleAvatar(
-        backgroundColor: Color(0xFFF1ECFB),
-        child: Icon(Icons.email_outlined, color: _supportPurple),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Contact Us',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 3),
+          const Text(
+            'SuiSakhi · Your Style, Our Care',
+            style: TextStyle(color: _supportMuted),
+          ),
+          const SizedBox(height: 14),
+          const Text(
+            "Mumma's Nest Private Limited",
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Streets of Europe, Maan Rd, Phase 1, Rajiv Gandhi Infotech Park, Hinjawadi, Pune, Maharashtra 411057.',
+            style: TextStyle(color: _supportMuted, height: 1.4),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'GSTIN: 27AASCM3413E1ZH',
+            style: TextStyle(color: _supportMuted),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Business hours: Monday–Friday, 10:00 am–6:00 pm',
+            style: TextStyle(color: _supportMuted),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              TextButton.icon(
+                onPressed: () => CustomerHelpSupportScreen._emailSupport(
+                  context,
+                ),
+                icon: const Icon(Icons.email_outlined),
+                label: const Text('connect@suisakhi.com'),
+              ),
+              TextButton.icon(
+                onPressed: () => _open(
+                  context,
+                  Uri.parse('https://wa.me/917385872697'),
+                ),
+                icon: const Icon(Icons.chat_outlined),
+                label: const Text('WhatsApp · 7385872697'),
+              ),
+              TextButton.icon(
+                onPressed: () => _open(
+                  context,
+                  Uri.parse('https://www.suisakhi.com'),
+                ),
+                icon: const Icon(Icons.language_outlined),
+                label: const Text('www.suisakhi.com'),
+              ),
+            ],
+          ),
+        ],
       ),
-      title: const Text('Email SuiSakhi support'),
-      subtitle: const Text('connect@suisakhi.com'),
-      trailing: const Icon(Icons.open_in_new_rounded, color: _supportMuted),
-      onTap: () => CustomerHelpSupportScreen._emailSupport(context),
     ),
   );
 }

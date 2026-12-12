@@ -7,6 +7,7 @@ typedef AvailabilitySlot = Map<String, dynamic>;
 List<AvailabilitySlot> readPartnerAvailabilitySlots(
   Map<String, dynamic> profile, {
   required String extensionKey,
+  String slotsField = 'availabilitySlots',
 }) {
   Map<String, dynamic> asMap(Object? value) =>
       value is Map ? Map<String, dynamic>.from(value) : <String, dynamic>{};
@@ -15,7 +16,7 @@ List<AvailabilitySlot> readPartnerAvailabilitySlots(
   final extensions = asMap(partnerData['extensions']);
   final extension = asMap(extensions[extensionKey]);
   final operational = asMap(extension['operational']);
-  final rawSlots = operational['availabilitySlots'];
+  final rawSlots = operational[slotsField];
   if (rawSlots is List) {
     final slots = rawSlots
         .whereType<Map>()
@@ -120,6 +121,7 @@ class PartnerAvailabilityCard extends StatelessWidget {
     required this.onEditHours,
     this.error,
     this.onRetry,
+    this.compact = false,
   });
 
   final String title;
@@ -132,13 +134,19 @@ class PartnerAvailabilityCard extends StatelessWidget {
   final VoidCallback? onEditHours;
   final String? error;
   final VoidCallback? onRetry;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final color = available ? AppColors.success : AppColors.textHint;
     return Container(
-      margin: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      margin: compact
+          ? const EdgeInsets.fromLTRB(12, 8, 12, 0)
+          : const EdgeInsets.fromLTRB(20, 14, 20, 0),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 14,
+        vertical: compact ? 8 : 10,
+      ),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(16),
@@ -157,16 +165,16 @@ class PartnerAvailabilityCard extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        error != null
-                            ? '$title unavailable'
-                            : !loaded
-                            ? 'Checking $title'
-                            : available
-                            ? '$title · Online'
-                            : '$title · Offline',
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      error != null
+                          ? '$title unavailable'
+                          : !loaded
+                          ? 'Checking $title'
+                          : available
+                          ? '$title · Online'
+                          : '$title · Offline',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     Text(
@@ -202,12 +210,12 @@ class PartnerAvailabilityCard extends StatelessWidget {
                 ),
             ],
           ),
-          const Divider(height: 18),
+          Divider(height: compact ? 12 : 18),
           Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.schedule_rounded,
-                size: 18,
+                size: compact ? 16 : 18,
                 color: AppColors.primary,
               ),
               const SizedBox(width: 8),
@@ -216,7 +224,7 @@ class PartnerAvailabilityCard extends StatelessWidget {
                   partnerAvailabilityHoursLabel(context, slots),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13),
+                  style: TextStyle(fontSize: compact ? 12 : 13),
                 ),
               ),
               TextButton.icon(

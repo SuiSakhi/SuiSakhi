@@ -111,12 +111,6 @@ class _CustomerAccountCenterScreenState
             onTap: () => context.push('/wishlist'),
           ),
           _MenuItem(
-            icon: Icons.style_outlined,
-            title: 'Purchased Designs',
-            subtitle: 'Your profile-owned paid designs',
-            onTap: () => _comingSoon(context, 'Purchased Designs'),
-          ),
-          _MenuItem(
             icon: Icons.workspace_premium_outlined,
             title: 'Membership',
             subtitle: 'Subscription and plan benefits',
@@ -144,8 +138,8 @@ class _CustomerAccountCenterScreenState
           _MenuItem(
             icon: Icons.notifications_none,
             title: 'Notifications',
-            subtitle: 'WhatsApp and order alerts',
-            onTap: () => _comingSoon(context, 'Notifications'),
+            subtitle: 'Manage WhatsApp, email and app preferences',
+            onTap: () => context.push('/customer-edit-profile'),
           ),
           _MenuItem(
             icon: Icons.privacy_tip_outlined,
@@ -155,8 +149,8 @@ class _CustomerAccountCenterScreenState
           ),
           _MenuItem(
             icon: Icons.support_agent,
-            title: 'Help & Support',
-            subtitle: 'Smart help, order questions and support requests',
+            title: 'Contact Us & Help',
+            subtitle: 'Contact details, order questions and support requests',
             onTap: () => context.push('/customer-help-support'),
           ),
 

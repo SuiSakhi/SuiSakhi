@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
@@ -21,6 +22,25 @@ import '../../services/order_instruction_media_service.dart';
 import '../../services/payout_config_service.dart';
 import '../../widgets/audio_note_player.dart';
 import '../../widgets/orders/order_tracking_tag.dart';
+
+String _garmentCarePaymentError(FirebaseFunctionsException error) {
+  final code = error.code.toLowerCase().replaceAll('_', '-');
+  final message = error.message?.trim() ?? '';
+  if (code == 'not-found' &&
+      (message.isEmpty || message.toUpperCase() == 'NOT_FOUND')) {
+    return 'The Garment Care payment service is not available in this environment yet. Please contact support.';
+  }
+  if (code == 'unauthenticated' &&
+      (message.isEmpty || message.toUpperCase() == 'UNAUTHENTICATED')) {
+    return 'Your sign-in could not be verified. Please sign in again and retry payment.';
+  }
+  if (code == 'internal' ||
+      code == 'unknown' ||
+      message.toUpperCase() == 'INTERNAL') {
+    return 'Payment status could not be confirmed. No money was moved in test mode. Refresh this order and check its invoice before retrying.';
+  }
+  return message.isEmpty ? 'Could not complete payment.' : message;
+}
 
 class GarmentCareScreen extends StatefulWidget {
   const GarmentCareScreen({super.key});
@@ -47,6 +67,7 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
   bool _previousDnaCopied = false;
   GarmentCareServiceGroup? _group;
   bool _saving = false;
+  bool _submissionUncertain = false;
   bool _loadingAddresses = true;
   List<Map<String, dynamic>> _addresses = [];
   String? _pickupAddressId;
@@ -64,6 +85,7 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
   bool _cartDraftLoading = true;
   bool _cartDraftLoadFailed = false;
   Future<void> _cartDraftWriteQueue = Future<void>.value();
+  String _checkoutRequestId = '';
   Timer? _pickupAvailabilityTimer;
 
   @override
@@ -153,6 +175,11 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
         _items
           ..clear()
           ..addAll(restoredItems);
+        _checkoutRequestId = restoredItems.isEmpty
+            ? ''
+            : (draft?['checkoutRequestId']?.toString().trim().isNotEmpty == true
+                  ? draft!['checkoutRequestId'].toString().trim()
+                  : _newCheckoutRequestId());
         _pickupSlotsByGroup
           ..clear()
           ..addAll(restoredSlots);
@@ -180,6 +207,10 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
           ),
         );
       }
+      if (restoredItems.isNotEmpty &&
+          (draft?['checkoutRequestId']?.toString().trim().isNotEmpty != true)) {
+        _queueCartDraftSave();
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -201,6 +232,12 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
     final items = _items
         .map((item) => Map<String, dynamic>.from(item))
         .toList(growable: false);
+    if (items.isEmpty) {
+      _checkoutRequestId = '';
+    } else if (_checkoutRequestId.isEmpty) {
+      _checkoutRequestId = _newCheckoutRequestId();
+    }
+    final checkoutRequestId = _checkoutRequestId;
     final addressId = _pickupAddressId;
     final slots = Map<String, String>.from(_pickupSlotsByGroup);
     final dates = {
@@ -213,6 +250,7 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
       } else {
         await GarmentCareService.saveCustomerCartDraft(
           items: items,
+          checkoutRequestId: checkoutRequestId,
           pickupAddressId: addressId,
           pickupSlotsByGroup: slots,
           pickupDatesByGroup: dates,
@@ -232,6 +270,12 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
         );
       },
     );
+  }
+
+  String _newCheckoutRequestId() {
+    final timestamp = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    final nonce = math.Random.secure().nextInt(1 << 32).toRadixString(36);
+    return 'care_${timestamp}_$nonce';
   }
 
   bool get _hasStarchService => _selectedServiceId == 'fabric_starching';
@@ -674,6 +718,17 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
 
   Future<void> _submitOrder() async {
     if (_items.isEmpty || _saving || _pricingLoading) return;
+    final checkoutTimer = Stopwatch()..start();
+    void traceCheckout(String phase) {
+      assert(() {
+        debugPrint(
+          '[GarmentCareCheckoutTiming] elapsedMs=${checkoutTimer.elapsedMilliseconds} phase=$phase',
+        );
+        return true;
+      }());
+    }
+
+    traceCheckout('submit.start');
     if (_cartDraftLoading || _cartDraftLoadFailed) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -702,35 +757,46 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
       (address) => address['addressId'] == _pickupAddressId,
     );
     setState(() => _saving = true);
+    var requestStarted = false;
     try {
       await _cartDraftWriteQueue;
+      traceCheckout('cart_draft_writes.done');
       final owner = await GarmentCareService.customerContext();
+      traceCheckout('customer_context.done');
       final pickupSchedule = {
         for (final groupCode in _cartGroupCodes)
           groupCode: _pickupScheduleForGroup(groupCode),
       };
+      requestStarted = true;
+      traceCheckout('create_order.start');
       final created = await GarmentCareService.createOrder(
         accountId: owner.accountId,
         profileId: owner.profileId,
+        checkoutRequestId: _checkoutRequestId,
         items: _items,
         pickupAddress: pickupAddress,
         pickupByServiceGroup: pickupSchedule,
       );
+      traceCheckout('create_order.done');
       var savedCartClearFailed = false;
-      try {
-        await GarmentCareService.clearCustomerCartDraft();
-      } catch (_) {
-        // Order creation has already succeeded. Keep that success distinct
-        // from a draft cleanup failure so the Customer is not invited to
-        // submit the same cart again.
-        savedCartClearFailed = true;
+      if (created.alreadyCreated) {
+        try {
+          await GarmentCareService.clearCustomerCartDraft();
+        } catch (_) {
+          // A retry returns an existing checkout without running the atomic
+          // cart delete from the original creation batch.
+          savedCartClearFailed = true;
+        }
+        traceCheckout('existing_order_cart_cleanup.done');
       }
       if (!mounted) return;
       setState(() {
         _items.clear();
+        _checkoutRequestId = '';
         _pickupSlotsByGroup.clear();
         _pickupDatesByGroup.clear();
         _saving = false;
+        _submissionUncertain = false;
         _cartOpen = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -742,22 +808,50 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
           ),
         ),
       );
+      traceCheckout('submit.complete');
       context.push('/garment-care/orders');
     } on FirebaseFunctionsException catch (error) {
+      traceCheckout('create_order.failed.${error.code.toLowerCase()}');
       if (!mounted) return;
-      setState(() => _saving = false);
+      final code = error.code.toLowerCase().replaceAll('_', '-');
+      final uncertain =
+          requestStarted &&
+          const {
+            'unavailable',
+            'deadline-exceeded',
+            'internal',
+            'unknown',
+          }.contains(code);
+      setState(() {
+        _saving = false;
+        _submissionUncertain = uncertain;
+      });
+      if (!uncertain) {
+        _checkoutRequestId = _newCheckoutRequestId();
+        _queueCartDraftSave();
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            error.code == 'not-found'
+            uncertain
+                ? 'We could not confirm the result. Keep this cart unchanged and tap “Check previous submission” to safely retry.'
+                : error.code == 'not-found'
                 ? 'Garment Care is not connected to this app environment yet. Please contact support.'
                 : error.message ?? 'Could not submit your request.',
           ),
         ),
       );
     } catch (error) {
+      traceCheckout('submit.failed');
       if (!mounted) return;
-      setState(() => _saving = false);
+      setState(() {
+        _saving = false;
+        _submissionUncertain = requestStarted;
+      });
+      if (!requestStarted) {
+        _checkoutRequestId = _newCheckoutRequestId();
+        _queueCartDraftSave();
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(error.toString().replaceFirst('Bad state: ', '')),
@@ -1198,6 +1292,54 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
     (total, code) => total + (_estimateForGroup(code)['total'] ?? 0),
   );
 
+  Future<void> _removeServiceGroupFromCart(String groupCode) async {
+    final group = GarmentCareServiceGroup.fromCode(groupCode);
+    final shouldRemove = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove service from cart?'),
+        content: Text(
+          'This removes ${group?.label ?? 'this care service'} from your draft cart. Other services for the same garments will stay in the cart.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Keep in cart'),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            icon: const Icon(Icons.delete_outline_rounded),
+            label: const Text('Remove service'),
+          ),
+        ],
+      ),
+    );
+    if (shouldRemove != true || !mounted) return;
+
+    final removedAudioPaths = <String>[];
+    setState(() {
+      for (var index = _items.length - 1; index >= 0; index--) {
+        final item = _items[index];
+        final steps = (item['serviceSteps'] as List<dynamic>? ?? const [])
+            .where((rawStep) => (rawStep as Map)['groupCode'] != groupCode)
+            .toList(growable: false);
+        if (steps.isEmpty) {
+          _items.removeAt(index);
+          final audioPath = item['careAudioStoragePath']?.toString();
+          if (audioPath?.isNotEmpty == true) removedAudioPaths.add(audioPath!);
+        } else {
+          item['serviceSteps'] = steps;
+        }
+      }
+      _pickupDatesByGroup.remove(groupCode);
+      _pickupSlotsByGroup.remove(groupCode);
+    });
+    _queueCartDraftSave();
+    if (removedAudioPaths.isNotEmpty) {
+      unawaited(OrderInstructionMediaService.deletePaths(removedAudioPaths));
+    }
+  }
+
   String _money(double amount) => '₹${amount.toStringAsFixed(2)}';
 
   void _changeQuantity(int index, int delta) {
@@ -1299,87 +1441,94 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
     appBar: AppBar(
       leading: IconButton(
         tooltip: 'Continue shopping',
-        onPressed: () => setState(() => _cartOpen = false),
+        onPressed: _saving || _submissionUncertain
+            ? null
+            : () => setState(() => _cartOpen = false),
         icon: const Icon(Icons.arrow_back_rounded),
       ),
       title: const Text('My Care Cart'),
       actions: [
         IconButton(
           tooltip: 'My Garment Care orders',
-          onPressed: () => context.push('/garment-care/orders'),
+          onPressed: _saving || _submissionUncertain
+              ? null
+              : () => context.push('/garment-care/orders'),
           icon: const Icon(Icons.receipt_long_outlined),
         ),
       ],
     ),
-    body: _items.isEmpty
-        ? Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+    body: AbsorbPointer(
+      absorbing: _saving || _submissionUncertain,
+      child: _items.isEmpty
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.shopping_cart_outlined,
+                    size: 52,
+                    color: GarmentCareColors.primary,
+                  ),
+                  const SizedBox(height: 10),
+                  if (_cartDraftLoading) ...[
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 10),
+                    const Text('Restoring your saved care cart…'),
+                  ] else if (_cartDraftLoadFailed) ...[
+                    const Text('Your saved care cart could not be loaded.'),
+                    TextButton(
+                      onPressed: _initializeCartDraft,
+                      child: const Text('Retry'),
+                    ),
+                  ] else ...[
+                    const Text('Your care cart is empty.'),
+                    TextButton(
+                      onPressed: () => setState(() => _cartOpen = false),
+                      child: const Text('Browse services'),
+                    ),
+                  ],
+                ],
+              ),
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
               children: [
-                Icon(
-                  Icons.shopping_cart_outlined,
-                  size: 52,
-                  color: GarmentCareColors.primary,
+                Text('Review your care', style: AppTextStyles.headlineSmall),
+                const SizedBox(height: 5),
+                Text(
+                  'Each service group becomes a separate service order. Quantity is the number of pieces in each garment entry.',
+                  style: AppTextStyles.bodySmall.copyWith(
+                    color: GarmentCareColors.textHint,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _cartGroupSummary(),
+                const SizedBox(height: 12),
+                for (final code in _cartGroupCodes) _serviceOrderCard(code),
+                const SizedBox(height: 4),
+                _pickupSection(),
+                const SizedBox(height: 12),
+                _cartEstimateSummary(),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: GarmentCareColors.selected,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Text(
+                    'This is an estimate from SuiSakhi’s active rate card. Each Partner will inspect the garments and request your approval if the final care plan or price changes.',
+                  ),
                 ),
                 const SizedBox(height: 10),
-                if (_cartDraftLoading) ...[
-                  const CircularProgressIndicator(),
-                  const SizedBox(height: 10),
-                  const Text('Restoring your saved care cart…'),
-                ] else if (_cartDraftLoadFailed) ...[
-                  const Text('Your saved care cart could not be loaded.'),
-                  TextButton(
-                    onPressed: _initializeCartDraft,
-                    child: const Text('Retry'),
-                  ),
-                ] else ...[
-                  const Text('Your care cart is empty.'),
-                  TextButton(
-                    onPressed: () => setState(() => _cartOpen = false),
-                    child: const Text('Browse services'),
-                  ),
-                ],
+                TextButton.icon(
+                  onPressed: () => setState(() => _cartOpen = false),
+                  icon: const Icon(Icons.add_shopping_cart_rounded),
+                  label: const Text('Continue shopping'),
+                ),
               ],
             ),
-          )
-        : ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-            children: [
-              Text('Review your care', style: AppTextStyles.headlineSmall),
-              const SizedBox(height: 5),
-              Text(
-                'Each service group becomes a separate service order. Quantity is the number of pieces in each garment entry.',
-                style: AppTextStyles.bodySmall.copyWith(
-                  color: GarmentCareColors.textHint,
-                ),
-              ),
-              const SizedBox(height: 14),
-              _cartGroupSummary(),
-              const SizedBox(height: 12),
-              for (final code in _cartGroupCodes) _serviceOrderCard(code),
-              const SizedBox(height: 4),
-              _pickupSection(),
-              const SizedBox(height: 12),
-              _cartEstimateSummary(),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: GarmentCareColors.selected,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: const Text(
-                  'This is an estimate from SuiSakhi’s active rate card. Each Partner will inspect the garments and request your approval if the final care plan or price changes.',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextButton.icon(
-                onPressed: () => setState(() => _cartOpen = false),
-                icon: const Icon(Icons.add_shopping_cart_rounded),
-                label: const Text('Continue shopping'),
-              ),
-            ],
-          ),
+    ),
     bottomNavigationBar: _items.isEmpty
         ? null
         : SafeArea(
@@ -1387,8 +1536,10 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
               child: FilledButton.icon(
-                onPressed: _saving || _pricingLoading
+                onPressed: _saving || (_pricingLoading && !_submissionUncertain)
                     ? null
+                    : _submissionUncertain
+                    ? _submitOrder
                     : _pricingError != null
                     ? _loadPricing
                     : _submitOrder,
@@ -1402,6 +1553,8 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
                 label: Text(
                   _saving
                       ? 'Submitting…'
+                      : _submissionUncertain
+                      ? 'Check previous submission'
                       : _pricingError != null
                       ? 'Retry price estimate'
                       : 'Request pickups and inspection',
@@ -1487,6 +1640,20 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
               ),
               const Divider(height: 12),
             ],
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _saving || _submissionUncertain
+                    ? null
+                    : () => _removeServiceGroupFromCart(groupCode),
+                icon: const Icon(Icons.remove_shopping_cart_outlined),
+                label: const Text('Remove this service order from cart'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: GarmentCareColors.primaryDark,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
             Text(
               'Pickup for this service order',
               style: AppTextStyles.titleMedium,
@@ -4984,19 +5151,22 @@ class _CustomerPickupPartnerIdentityState
     );
   }
 
-  Widget _details(String name, String phone, [String alternatePhones = '']) =>
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Pickup Partner: $name'),
-            if (phone.isNotEmpty) Text('Contact: $phone'),
-            if (alternatePhones.isNotEmpty)
-              Text('Alternate contact: $alternatePhones'),
-          ],
+  Widget _details(
+    String name,
+    String phone, [
+    String alternatePhones = '',
+  ]) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Pickup Partner: SuiSakhi Garment Care Partner'),
+        const Text(
+          'Contact number protected · contact SuiSakhi Helpdesk for assistance.',
         ),
-      );
+      ],
+    ),
+  );
 }
 
 class _CustomerPartnerNotes extends StatelessWidget {
@@ -5033,10 +5203,7 @@ class _CustomerPartnerNotes extends StatelessWidget {
               color: Colors.white,
               child: ListTile(
                 leading: const Icon(Icons.message_outlined),
-                title: Text(
-                  note.data()['partnerName']?.toString() ??
-                      'Garment Care Partner',
-                ),
+                title: const Text('SuiSakhi Garment Care Partner'),
                 subtitle: Text(
                   [
                     if ((note.data()['serviceName']?.toString() ?? '')
@@ -5242,8 +5409,10 @@ class _CustomerServicePartnerIdentityState
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Inspection Partner: $name'),
-        if (phone.isNotEmpty) Text('Contact: $phone'),
+        const Text('Inspection Partner: SuiSakhi Garment Care Partner'),
+        const Text(
+          'Contact number protected · contact SuiSakhi Helpdesk for assistance.',
+        ),
       ],
     ),
   );
@@ -5685,7 +5854,7 @@ class _CareReturnShipmentCard extends StatelessWidget {
     final title = switch (status) {
       'planned' =>
         !careComplete
-            ? 'Care in progress · no payment action yet'
+            ? 'Care in progress · delivery not ready'
             : !hasInvoice
             ? 'Garment care complete · invoice not ready'
             : paymentPaid
@@ -5695,14 +5864,15 @@ class _CareReturnShipmentCard extends StatelessWidget {
       'delivered' => 'Delivered · payment complete',
       _ => 'Delivery · ${_projectionLabel(status)}',
     };
-    final name =
-        data['deliveryPartnerName']?.toString() ??
-        data['fromPartnerName']?.toString() ??
-        'Garment Care Partner';
-    final phone =
-        data['deliveryPartnerContactPhone']?.toString() ??
-        data['fromPartnerContactPhone']?.toString() ??
-        '';
+    final partnerName =
+        data['deliveryPartnerName']?.toString().trim().isNotEmpty == true
+        ? data['deliveryPartnerName'].toString().trim()
+        : data['fromPartnerName']?.toString().trim() ?? '';
+    final partnerPhone =
+        data['deliveryPartnerContactPhone']?.toString().trim().isNotEmpty ==
+            true
+        ? data['deliveryPartnerContactPhone'].toString().trim()
+        : data['fromPartnerContactPhone']?.toString().trim() ?? '';
     final subOrderNumber =
         data['subOrderNumber']?.toString().trim().isNotEmpty == true
         ? data['subOrderNumber'].toString().trim()
@@ -5731,13 +5901,16 @@ class _CareReturnShipmentCard extends StatelessWidget {
                   if (subOrderNumber.isNotEmpty) 'Sub-order $subOrderNumber',
                 ].join(' · '),
               ),
-            Text(name),
-            if (phone.isNotEmpty) Text('Contact $phone'),
+            if (partnerName.isNotEmpty) Text('Partner: $partnerName'),
+            if (partnerPhone.isNotEmpty)
+              SelectableText('Contact: $partnerPhone')
+            else
+              const Text('Partner contact number is not available yet.'),
             if (status == 'planned' && !careComplete)
               const Padding(
                 padding: EdgeInsets.only(top: 6),
                 child: Text(
-                  'Care is still in progress for this garment sub-order. No payment is due yet.',
+                  'Another service step is still in progress. Delivery will be available when all care services are complete.',
                 ),
               )
             else if (status == 'planned' && !hasInvoice)
@@ -5993,6 +6166,17 @@ class _CareInvoiceBatchSummaryState extends State<_CareInvoiceBatchSummary> {
             );
       }
 
+      final allOrderCareComplete =
+          widget.serviceJobStatusesByGroup.isNotEmpty &&
+          widget.serviceJobStatusesByGroup.values.every(
+            (statuses) =>
+                statuses.isNotEmpty &&
+                statuses.every(
+                  (status) =>
+                      ['completed', 'cancelled', 'blocked'].contains(status),
+                ),
+          );
+
       final readyInvoices = invoices
           .where(
             (invoice) =>
@@ -6005,22 +6189,33 @@ class _CareInvoiceBatchSummaryState extends State<_CareInvoiceBatchSummary> {
       final payableInvoiceIds = readyInvoices
           .map((invoice) => invoice.id)
           .toList();
-      final amountDue = readyInvoices.fold<double>(
-        0,
-        (runningTotal, invoice) => runningTotal +
-            ((invoice.data()['grandTotal'] as num?)?.toDouble() ?? 0),
-      );
+      final amountDue = allOrderCareComplete
+          ? readyInvoices.fold<double>(
+              0,
+              (runningTotal, invoice) =>
+                  runningTotal +
+                  ((invoice.data()['grandTotal'] as num?)?.toDouble() ?? 0),
+            )
+          : 0.0;
       final paidAmount = invoices
           .where((invoice) => invoice.data()['invoiceStatus'] == 'paid')
           .fold<double>(
             0,
-            (runningTotal, invoice) => runningTotal +
+            (runningTotal, invoice) =>
+                runningTotal +
                 ((invoice.data()['grandTotal'] as num?)?.toDouble() ?? 0),
           );
-      final allPaid = invoices.every(
-        (invoice) => invoice.data()['invoiceStatus'] == 'paid',
-      );
-      final displayedInvoices = allPaid ? invoices : readyInvoices;
+      final groupInvoiceTotal = paidAmount + amountDue;
+      final allPaid =
+          allOrderCareComplete &&
+          invoices.isNotEmpty &&
+          invoices.every(
+            (invoice) => invoice.data()['invoiceStatus'] == 'paid',
+          );
+      final displayedInvoices =
+          allPaid || (allOrderCareComplete && paidAmount > 0)
+          ? invoices
+          : readyInvoices;
 
       return FutureBuilder<ShopPayoutConfig>(
         future: _paymentConfig,
@@ -6057,7 +6252,7 @@ class _CareInvoiceBatchSummaryState extends State<_CareInvoiceBatchSummary> {
                         child: Text(
                           allPaid
                               ? 'Combined invoice paid'
-                              : 'Combined service-order invoice',
+                              : 'Combined order-group invoice',
                           style: Theme.of(context).textTheme.titleMedium
                               ?.copyWith(
                                 color: allPaid
@@ -6077,20 +6272,31 @@ class _CareInvoiceBatchSummaryState extends State<_CareInvoiceBatchSummary> {
                   Text(
                     allPaid
                         ? 'Total paid'
-                        : 'Ready garments · ${readyInvoices.length} ${readyInvoices.length == 1 ? 'sub-order' : 'sub-orders'}',
+                        : allOrderCareComplete
+                        ? groupInvoiceTotal > 0
+                              ? paidAmount > 0
+                                    ? 'Order-group invoice total'
+                                    : 'Ready for one group payment'
+                              : 'Preparing the group invoice'
+                        : 'Care in progress · group invoice pending',
                   ),
-                  Text(
-                    '₹${(allPaid ? paidAmount : amountDue).toStringAsFixed(2)}',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  Text(
-                    'Services ₹${displayedInvoices.fold<double>(0, (runningTotal, invoice) => runningTotal + ((invoice.data()['serviceSubtotal'] as num?)?.toDouble() ?? 0)).toStringAsFixed(2)} · '
-                    'Tax ₹${displayedInvoices.fold<double>(0, (runningTotal, invoice) => runningTotal + ((invoice.data()['taxTotal'] as num?)?.toDouble() ?? 0)).toStringAsFixed(2)} · '
-                    'Pickup/return ₹${displayedInvoices.fold<double>(0, (runningTotal, invoice) => runningTotal + ((invoice.data()['logisticsTotal'] as num?)?.toDouble() ?? 0)).toStringAsFixed(2)}',
-                  ),
-                  if (!allPaid && paidAmount > 0)
+                  if (allPaid || (allOrderCareComplete && amountDue > 0)) ...[
                     Text(
-                      'Already paid for other garments: ₹${paidAmount.toStringAsFixed(2)}',
+                      '₹${(allPaid ? paidAmount : groupInvoiceTotal).toStringAsFixed(2)}',
+                      style: Theme.of(context).textTheme.headlineSmall,
+                    ),
+                    Text(
+                      'Services ₹${displayedInvoices.fold<double>(0, (runningTotal, invoice) => runningTotal + ((invoice.data()['serviceSubtotal'] as num?)?.toDouble() ?? 0)).toStringAsFixed(2)} · '
+                      'Tax ₹${displayedInvoices.fold<double>(0, (runningTotal, invoice) => runningTotal + ((invoice.data()['taxTotal'] as num?)?.toDouble() ?? 0)).toStringAsFixed(2)} · '
+                      'Pickup/return ₹${displayedInvoices.fold<double>(0, (runningTotal, invoice) => runningTotal + ((invoice.data()['logisticsTotal'] as num?)?.toDouble() ?? 0)).toStringAsFixed(2)}',
+                    ),
+                  ] else if (!allOrderCareComplete)
+                    const Text(
+                      'One invoice will cover every garment in this order group after all care is complete.',
+                    ),
+                  if (!allPaid && allOrderCareComplete && paidAmount > 0)
+                    Text(
+                      'Already paid ₹${paidAmount.toStringAsFixed(2)} · remaining ₹${amountDue.toStringAsFixed(2)}',
                     ),
                   if (invoices.length > 1)
                     ExpansionTile(
@@ -6120,11 +6326,9 @@ class _CareInvoiceBatchSummaryState extends State<_CareInvoiceBatchSummary> {
                           invoice.data()['deliveryGroupId']?.toString() ?? '',
                         ),
                       ),
-                  if (!allPaid && amountDue > 0) ...[
+                  if (!allPaid && allOrderCareComplete && amountDue > 0) ...[
                     const SizedBox(height: 6),
-                    const Text(
-                      'One payment covers the ready garment sub-orders listed here. Garments still in care will be billed when ready.',
-                    ),
+                    const Text('One payment covers the complete order group.'),
                     if (configSnapshot.connectionState != ConnectionState.done)
                       const LinearProgressIndicator()
                     else if (sandboxMode)
@@ -6143,14 +6347,32 @@ class _CareInvoiceBatchSummaryState extends State<_CareInvoiceBatchSummary> {
                                   ),
                                 )
                               : const Icon(Icons.payment_rounded),
-                          label: Text('Pay ₹${amountDue.toStringAsFixed(2)}'),
+                          label: Text(
+                            paidAmount > 0
+                                ? 'Pay remaining ₹${amountDue.toStringAsFixed(2)}'
+                                : 'Pay ₹${amountDue.toStringAsFixed(2)}',
+                          ),
                         ),
                       )
                     else
                       const Text(
                         'Online payment is not configured yet. Delivery remains locked until the full invoice is paid.',
                       ),
-                  ] else if (allPaid)
+                  ] else if (!allPaid && !allOrderCareComplete)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: Text(
+                        'Payment becomes available after every garment in this order group finishes care.',
+                      ),
+                    )
+                  else if (!allPaid && allOrderCareComplete && amountDue <= 0)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: Text(
+                        'The single order-group invoice is being prepared. Refresh this order shortly.',
+                      ),
+                    )
+                  else if (allPaid)
                     const Text('Test payment recorded. No money was moved.'),
                 ],
               ),
@@ -6238,8 +6460,22 @@ class _CareInvoiceBatchSummaryState extends State<_CareInvoiceBatchSummary> {
     } on FirebaseFunctionsException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_garmentCarePaymentError(error))),
+        );
+      }
+    } on StateError catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message.toString())));
+      }
+    } on FirebaseAuthException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(error.message ?? 'Could not complete payment.'),
+            content: Text(
+              'Your sign-in could not be refreshed (${error.code}). Please sign in again and retry payment.',
+            ),
           ),
         );
       }
@@ -6619,8 +6855,22 @@ class _CareInvoiceSummaryState extends State<_CareInvoiceSummary> {
     } on FirebaseFunctionsException catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(_garmentCarePaymentError(error))),
+        );
+      }
+    } on StateError catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message.toString())));
+      }
+    } on FirebaseAuthException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(error.message ?? 'Could not complete payment.'),
+            content: Text(
+              'Your sign-in could not be refreshed (${error.code}). Please sign in again and retry payment.',
+            ),
           ),
         );
       }
@@ -6846,7 +7096,7 @@ class GarmentCareDnaScreen extends StatelessWidget {
                                                   'Order ${data['orderNumber'] ?? data['orderId'] ?? ''}',
                                                   if (data['partnerName'] !=
                                                       null)
-                                                    'Partner: ${data['partnerName']}',
+                                                    'Partner: SuiSakhi Garment Care Partner',
                                                   if (data['customerMessage'] !=
                                                       null)
                                                     data['customerMessage']

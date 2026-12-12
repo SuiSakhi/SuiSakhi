@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../core/order_sorting.dart';
 import '../models/address_details.dart';
 import '../models/garment_care_domain.dart';
 import '../models/payment_models.dart';
@@ -280,6 +281,7 @@ class GarmentCareService {
 
   static Future<void> saveCustomerCartDraft({
     required List<Map<String, dynamic>> items,
+    required String checkoutRequestId,
     required String? pickupAddressId,
     required Map<String, String> pickupSlotsByGroup,
     required Map<String, int> pickupDatesByGroup,
@@ -299,6 +301,7 @@ class GarmentCareService {
           'accountId': owner.accountId,
           'profileId': owner.profileId,
           'schemaVersion': 1,
+          'checkoutRequestId': checkoutRequestId,
           'items': items,
           'pickupAddressId': pickupAddressId,
           'pickupSlotsByGroup': pickupSlotsByGroup,
@@ -338,19 +341,25 @@ class GarmentCareService {
         .collection('orders')
         .where('customerId', isEqualTo: uid)
         .get();
-    return snapshot.docs
+    final orders = snapshot.docs
         .where((doc) {
           final data = doc.data();
           return data['garmentRecordPublishedAt'] != null &&
               data['garmentRecord'] is Map;
         })
         .map((doc) => {'id': doc.id, ...doc.data()})
-        .toList(growable: false);
+        .toList();
+    orders.sort(compareOrderMapsNewestFirst);
+    return orders;
   }
 
-  static Future<({String checkoutId, List<String> orderIds})> createOrder({
+  static Future<
+    ({String checkoutId, List<String> orderIds, bool alreadyCreated})
+  >
+  createOrder({
     required String accountId,
     required String profileId,
+    required String checkoutRequestId,
     required List<Map<String, dynamic>> items,
     required Map<String, dynamic> pickupAddress,
     required Map<String, Map<String, dynamic>> pickupByServiceGroup,
@@ -360,6 +369,7 @@ class GarmentCareService {
         .call({
           'customerAccountId': accountId,
           'customerProfileId': profileId,
+          'checkoutRequestId': checkoutRequestId,
           'pickupAddressId': pickupAddress['addressId'],
           'pickupByServiceGroup': pickupByServiceGroup,
           'items': items,
@@ -368,6 +378,7 @@ class GarmentCareService {
     return (
       checkoutId: (data['checkoutId'] ?? data['cartCheckoutId'] ?? '')
           .toString(),
+      alreadyCreated: data['alreadyCreated'] == true,
       orderIds: (data['orderIds'] as List<dynamic>? ?? const [])
           .map((id) => id.toString())
           .where((id) => id.isNotEmpty)
@@ -482,6 +493,24 @@ class GarmentCareService {
     required String invoiceId,
     required OnlinePaymentMethod method,
   }) async {
+    await _refreshCustomerPaymentAuth();
+    await _callFinalInvoicePayment(invoiceId: invoiceId, method: method);
+  }
+
+  static Future<void> _refreshCustomerPaymentAuth() async {
+    final user = _auth.currentUser;
+    if (user == null) {
+      throw StateError(
+        'Your Customer sign-in has expired. Please sign in again and retry payment.',
+      );
+    }
+    await user.getIdToken(true);
+  }
+
+  static Future<void> _callFinalInvoicePayment({
+    required String invoiceId,
+    required OnlinePaymentMethod method,
+  }) async {
     await _functions.httpsCallable('completeSandboxGarmentCarePayment').call({
       'invoiceId': invoiceId,
       'paymentMethod': method.name,
@@ -504,6 +533,10 @@ class GarmentCareService {
     if (normalizedIds.length < 2) {
       throw ArgumentError('At least one final invoice is required.');
     }
+    await _refreshCustomerPaymentAuth();
+    // A delivery group is paid as one invoice. Never fall back to charging
+    // each garment sub-order separately when the combined endpoint is
+    // missing or cannot be invoked.
     await _functions
         .httpsCallable('completeSandboxGarmentCarePaymentBatch')
         .call({'invoiceIds': normalizedIds, 'paymentMethod': method.name});
@@ -515,12 +548,29 @@ class GarmentCareService {
     required String accountId,
     required String profileId,
   }) async {
-    await _functions.httpsCallable('confirmGarmentCareCustomerDelivery').call({
+    final callable =
+        _functions.httpsCallable('confirmGarmentCareCustomerDelivery');
+    final payload = {
       'shipmentId': shipmentId,
       'pin': pin,
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
-    });
+    };
+    // A lost callable response can leave the shipment completed on the server
+    // while the Partner still sees a transport error. This operation is
+    // idempotent for the same assigned Partner, so retry only transient
+    // transport failures once; never retry a wrong PIN or a workflow error.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        await callable.call(payload);
+        return;
+      } on FirebaseFunctionsException catch (error) {
+        final isTransient =
+            error.code == 'unavailable' || error.code == 'deadline-exceeded';
+        if (!isTransient || attempt == 1) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+      }
+    }
   }
 
   static Future<Map<String, dynamic>> deliveryPaymentDetails({
@@ -768,6 +818,7 @@ class GarmentCareService {
     required bool availableForOrders,
     required String openAt,
     required String closeAt,
+    required List<String> workingDays,
   }) async {
     await _functions.httpsCallable('updateGarmentCarePartnerPreferences').call({
       'partnerAccountId': accountId,
@@ -775,6 +826,7 @@ class GarmentCareService {
       'availableForOrders': availableForOrders,
       'openAt': openAt,
       'closeAt': closeAt,
+      'workingDays': workingDays,
     });
   }
 

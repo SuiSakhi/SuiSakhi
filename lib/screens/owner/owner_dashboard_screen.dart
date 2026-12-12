@@ -8,6 +8,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import '../../core/app_state.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
+import '../../core/order_sorting.dart';
 import '../../models/user_profile.dart';
 
 const bool _loginTimingEnabled =
@@ -370,16 +371,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
   static int _compareOperationsOrders(
     Map<String, dynamic> left,
     Map<String, dynamic> right,
-  ) {
-    final leftDue = _dateMillis(left['expectedCompletionAt']);
-    final rightDue = _dateMillis(right['expectedCompletionAt']);
-    if (leftDue > 0 && rightDue > 0) return leftDue.compareTo(rightDue);
-    if (leftDue > 0) return -1;
-    if (rightDue > 0) return 1;
-    return _dateMillis(
-      right['createdAt'],
-    ).compareTo(_dateMillis(left['createdAt']));
-  }
+  ) => compareOrderMapsNewestFirst(left, right);
 
   static int _dateMillis(dynamic value) {
     if (value is num) return value.toInt();
@@ -600,9 +592,21 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     final assigned = (order['assignedPartnerName'] ?? '').toString().trim();
     final createdAt = DateTime.tryParse((order['createdAt'] ?? '').toString());
     return InkWell(
-      onTap: () => context.push(
-        '/support/orders?type=${Uri.encodeComponent((order['orderType'] ?? 'all').toString())}&status=active',
-      ),
+      onTap: () {
+        final orderId = (order['orderId'] ?? '').toString().trim();
+        final orderType = (order['orderType'] ?? 'all').toString();
+        if (orderType == 'tailoring' && orderId.isNotEmpty) {
+          context.push(
+            '/owner/order-routing?orderId=${Uri.encodeQueryComponent(orderId)}',
+          );
+          return;
+        }
+        context.push(
+          '/support/orders?type=${Uri.encodeQueryComponent(orderType)}'
+          '&status=active'
+          '${orderId.isEmpty ? '' : '&orderId=${Uri.encodeQueryComponent(orderId)}'}',
+        );
+      },
       borderRadius: BorderRadius.circular(12),
       child: Container(
         margin: const EdgeInsets.only(top: 7),

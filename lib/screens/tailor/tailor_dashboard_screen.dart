@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -6,25 +9,39 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:record/record.dart';
 
 import '../../core/app_state.dart';
+import '../../core/metadata/stitching_catalog_metadata.dart';
+import '../../core/garment_measurement_catalog.dart';
 import '../../core/garment_care_guidance.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
+import '../../core/order_sorting.dart';
 import '../../models/dress.dart';
 import '../../models/payment_models.dart';
 import '../../models/user_profile.dart';
 import '../../services/smart_assist_service.dart';
 import '../../services/order_lifecycle_service.dart';
+import '../../services/stitching_pricing_service.dart';
 import '../../services/customer_fabric_asset_service.dart';
 import '../../widgets/orders/delivery_pin_dialog.dart';
 import '../../widgets/orders/order_tracking_tag.dart';
 import '../../widgets/orders/order_design_references.dart';
 import '../../widgets/orders/order_instruction_media_links.dart';
+import '../../widgets/orders/tailoring_instruction_thread.dart';
 import '../../widgets/orders/optional_pickup_photo_dialog.dart';
 import '../../widgets/orders/pickup_photo_attachment_button.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_availability_card.dart';
+import '../../widgets/partner/partner_workflow_stage_summary.dart';
+import '../../widgets/partner/tailor_offer_acceptance_dialog.dart';
+
+Future<void> _deleteTemporaryAudio(String path) async {
+  try {
+    await File(path).delete();
+  } catch (_) {}
+}
 
 class TailorDashboardScreen extends StatefulWidget {
   const TailorDashboardScreen({
@@ -46,8 +63,13 @@ class TailorDashboardScreen extends StatefulWidget {
 }
 
 class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
-  int _tab = 0; // 0 = Offers, 1 = Orders, 2 = Rates
+  bool _showRateCard = false;
+  bool _refreshingRateList = false;
+  String? _rateListError;
+  String _ordersStage = 'all';
   List<DressOrder> _orders = [];
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _ordersSubscription;
+  int _offerCount = 0;
   bool _loadingOrders = true;
   bool _availabilityLoaded = false;
   bool _availabilityReady = false;
@@ -61,7 +83,53 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
   void initState() {
     super.initState();
     _loadOrders();
+    _watchOrders();
     _loadAvailability();
+  }
+
+  void _watchOrders() {
+    final accountId = widget.accountId?.trim();
+    final profileId = widget.tailorProfileId?.trim();
+    if (accountId == null ||
+        accountId.isEmpty ||
+        profileId == null ||
+        profileId.isEmpty) {
+      return;
+    }
+    final query = FirebaseFirestore.instance
+        .collection('orders')
+        .where('assignedTailorAccountId', isEqualTo: accountId)
+        .where('assignedTailorProfileId', isEqualTo: profileId);
+    _ordersSubscription = query.snapshots().listen(
+      (snapshot) {
+        if (!mounted) return;
+        setState(() {
+          _orders = _ordersFromSnapshot(snapshot);
+          _loadingOrders = false;
+        });
+      },
+      onError: (_) {
+        if (mounted) setState(() => _loadingOrders = false);
+      },
+    );
+  }
+
+  List<DressOrder> _ordersFromSnapshot(
+    QuerySnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    final docs = snapshot.docs.where(
+      (doc) {
+        final data = doc.data();
+        return data['assignmentVersion'] == 'v1' &&
+            [
+              'awaiting_customer_decision',
+              'finalized',
+            ].contains(data['assignmentStatus']);
+      },
+    ).toList()..sort((a, b) => compareOrderMapsNewestFirst(a.data(), b.data()));
+    return docs
+        .map((doc) => DressOrder.fromFirestore(doc.id, doc.data()))
+        .toList();
   }
 
   Future<void> _loadAvailability() async {
@@ -189,24 +257,58 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
           .where('assignedTailorAccountId', isEqualTo: accountId)
           .where('assignedTailorProfileId', isEqualTo: profileId)
           .get();
+      final offers = await FirebaseFirestore.instance
+          .collection('accounts')
+          .doc(accountId)
+          .collection('profiles')
+          .doc(profileId)
+          .collection('order_offers')
+          .where('status', isEqualTo: 'offered')
+          .get();
       if (mounted) {
         setState(() {
-          _orders =
-              snap.docs
-                  .where((doc) {
-                    final data = doc.data();
-                    return data['assignmentVersion'] == 'v1' &&
-                        data['assignmentStatus'] == 'finalized';
-                  })
-                  .map((d) => DressOrder.fromFirestore(d.id, d.data()))
-                  .toList()
-                ..sort((a, b) => b.orderDate.compareTo(a.orderDate));
+          _offerCount = offers.size;
+          _orders = _ordersFromSnapshot(snap);
           _loadingOrders = false;
         });
       }
     } catch (_) {
       if (mounted) setState(() => _loadingOrders = false);
     }
+  }
+
+  Future<void> _openRateCard() async {
+    if (!mounted) return;
+    setState(() {
+      _showRateCard = true;
+      _rateListError = null;
+    });
+    await _refreshRateList();
+  }
+
+  Future<void> _refreshRateList() async {
+    if (_refreshingRateList) return;
+    setState(() {
+      _refreshingRateList = true;
+      _rateListError = null;
+    });
+    try {
+      await AppState.instance.loadRates(throwOnError: true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () =>
+            _rateListError = 'Could not refresh stitching rates. Please retry.',
+      );
+    } finally {
+      if (mounted) setState(() => _refreshingRateList = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _ordersSubscription?.cancel();
+    super.dispose();
   }
 
   @override
@@ -218,13 +320,8 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
           children: [
             _buildHeader(context),
             _buildAvailabilityControl(),
-            _buildTabBar(),
             Expanded(
-              child: _tab == 0
-                  ? _buildOffersList()
-                  : _tab == 1
-                  ? _buildOrdersList()
-                  : _buildRatesList(),
+              child: _showRateCard ? _buildRatesList() : _buildOrdersList(),
             ),
           ],
         ),
@@ -496,36 +593,6 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
     });
   }
 
-  Widget _buildTabBar() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-      child: Row(
-        children: [
-          _TabBtn(
-            label: 'Offers',
-            selected: _tab == 0,
-            onTap: () => setState(() => _tab = 0),
-          ),
-          const SizedBox(width: 10),
-          _TabBtn(
-            label: 'My Orders',
-            selected: _tab == 1,
-            onTap: () {
-              setState(() => _tab = 1);
-              _loadOrders();
-            },
-          ),
-          const SizedBox(width: 10),
-          _TabBtn(
-            label: 'Rate Card',
-            selected: _tab == 2,
-            onTap: () => setState(() => _tab = 2),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildOffersList() {
     if (!widget.hasApprovedPartnerContext) {
       return Center(
@@ -553,58 +620,53 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
       stream: offers,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
-          return Center(
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 18),
             child: Text(
-              'Could not load order offers. Please retry later.',
+              'Could not load order offers. Pull down to retry.',
               style: AppTextStyles.bodyMedium,
+              textAlign: TextAlign.center,
             ),
           );
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(child: CircularProgressIndicator()),
+          );
         }
         final docs = snapshot.data!.docs.toList()
-          ..sort((a, b) {
-            final aDate = a.data()['expiresAt'];
-            final bDate = b.data()['expiresAt'];
-            final aValue = aDate is Timestamp ? aDate.toDate() : DateTime.now();
-            final bValue = bDate is Timestamp ? bDate.toDate() : DateTime.now();
-            return aValue.compareTo(bValue);
-          });
+          ..sort((a, b) => compareOrderMapsNewestFirst(a.data(), b.data()));
         if (docs.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.inbox_outlined,
-                    size: 54,
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.inbox_outlined,
+                  size: 54,
+                  color: AppColors.textHint,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'No order requests right now',
+                  style: AppTextStyles.headlineMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Keep your availability on when you are ready for new work.',
+                  style: AppTextStyles.bodyMedium.copyWith(
                     color: AppColors.textHint,
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    'No order requests right now',
-                    style: AppTextStyles.headlineMedium,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Keep your availability on when you are ready for new work.',
-                    style: AppTextStyles.bodyMedium.copyWith(
-                      color: AppColors.textHint,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
             ),
           );
         }
-        return ListView.builder(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          itemCount: docs.length,
-          itemBuilder: (context, index) => _buildOfferCard(docs[index]),
+        return Column(
+          children: docs.map(_buildOfferCard).toList(growable: false),
         );
       },
     );
@@ -613,10 +675,38 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
   Widget _buildOfferCard(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
     final data = doc.data();
     final expires = data['expiresAt'];
+    final orderDate = data['orderDate'];
     final expiryText = expires is Timestamp
         ? 'Reply by ${TimeOfDay.fromDateTime(expires.toDate().toLocal()).format(context)}'
         : 'Reply before the offer expires';
     final imageUrl = data['designImageUrl']?.toString() ?? '';
+    final instructionMedia = data['instructionMedia'] is List
+        ? (data['instructionMedia'] as List)
+              .whereType<Map>()
+              .map((item) => Map<String, dynamic>.from(item))
+              .toList(growable: false)
+        : const <Map<String, dynamic>>[];
+    final customerFabricAssets = data['customerFabricAssets'] is Map
+        ? Map<String, dynamic>.from(data['customerFabricAssets'] as Map)
+        : const <String, dynamic>{};
+    final rawPreviews = customerFabricAssets['previews'];
+    final customerPreviews = rawPreviews is Iterable
+        ? rawPreviews
+              .whereType<Map>()
+              .map((item) => Map<String, dynamic>.from(item))
+              .toList(growable: false)
+        : customerFabricAssets['selectedPreview'] is Map
+        ? [
+            Map<String, dynamic>.from(
+              customerFabricAssets['selectedPreview'] as Map,
+            ),
+          ]
+        : const <Map<String, dynamic>>[];
+    final fabricPhoto = customerFabricAssets['fabricPhoto'] is Map
+        ? Map<String, dynamic>.from(customerFabricAssets['fabricPhoto'] as Map)
+        : const <String, dynamic>{};
+    final fabricPhotoPath = fabricPhoto['storagePath']?.toString() ?? '';
+    final designSource = data['designSource']?.toString() ?? '';
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
       color: AppColors.surface,
@@ -658,6 +748,18 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
                             style: AppTextStyles.bodySmall,
                           ),
                         ),
+                      if ((data['designDescription']?.toString() ?? '')
+                          .trim()
+                          .isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 3),
+                          child: Text(
+                            data['designDescription'].toString().trim(),
+                            style: AppTextStyles.bodySmall,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                       if ((data['fabricChoice']?.toString() ?? '').isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 3),
@@ -675,6 +777,14 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
                             style: AppTextStyles.bodySmall,
                           ),
                         ),
+                      if ((data['notes']?.toString() ?? '').trim().isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            'Customer instructions: ${data['notes'].toString().trim()}',
+                            style: AppTextStyles.bodySmall,
+                          ),
+                        ),
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
@@ -687,9 +797,42 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
                 ),
               ],
             ),
+            if (customerPreviews.isNotEmpty || imageUrl.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              OrderDesignReferences(
+                customerPreviews: customerPreviews,
+                originalCatalogueImageUrl: imageUrl,
+                originalImageLabel: designSource == 'customer_upload'
+                    ? 'Customer-uploaded design reference'
+                    : 'Selected design · tailor construction reference',
+                showOriginalAsPrimary: designSource == 'customer_upload',
+              ),
+            ],
+            if (fabricPhotoPath.isNotEmpty)
+              _CustomerFabricAssetButton(
+                path: fabricPhotoPath,
+                label: 'View customer fabric photo',
+              ),
+            if (instructionMedia.isNotEmpty)
+              OrderInstructionMediaLinks(media: instructionMedia),
             const SizedBox(height: 10),
             Text(
-              'Choose an expected completion date when you accept.',
+              'Current estimate · ₹${((data['orderPrice'] as num?) ?? 0).toStringAsFixed(0)}',
+              style: AppTextStyles.bodySmall.copyWith(
+                color: AppColors.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            if (orderDate is Timestamp)
+              Text(
+                'Order date · ${MaterialLocalizations.of(context).formatMediumDate(orderDate.toDate().toLocal())}',
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.textHint,
+                ),
+              ),
+            Text(
+              'Confirm the completion date and add any extra charge with a reason when you accept.',
               style: AppTextStyles.bodySmall,
             ),
             const SizedBox(height: 4),
@@ -738,17 +881,31 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
     String decision,
   ) async {
     DateTime? expectedReadyAt;
+    double tailorAdditionalAmount = 0;
+    String? tailorAdditionalRemarks;
     if (decision == 'accept') {
       final now = DateTime.now();
-      expectedReadyAt = await showDatePicker(
+      final firstDate = DateUtils.dateOnly(now.add(const Duration(days: 1)));
+      final lastDate = DateUtils.dateOnly(now.add(const Duration(days: 366)));
+      final proposal = await showDialog<Map<String, dynamic>>(
         context: context,
-        initialDate: DateUtils.dateOnly(now.add(const Duration(days: 14))),
-        firstDate: DateUtils.dateOnly(now.add(const Duration(days: 1))),
-        lastDate: DateUtils.dateOnly(now.add(const Duration(days: 366))),
-        helpText: 'Expected order completion',
-        confirmText: 'Continue',
+        builder: (_) => TailorOfferAcceptanceDialog(
+          currentEstimate: ((offer.data()['orderPrice'] as num?) ?? 0)
+              .toDouble(),
+          firstDate: firstDate,
+          lastDate: lastDate,
+          initialExpectedReadyAt: DateUtils.dateOnly(
+            now.add(const Duration(days: 14)),
+          ),
+        ),
       );
-      if (expectedReadyAt == null || !mounted) return;
+      if (proposal == null || !mounted) return;
+      expectedReadyAt = proposal['expectedReadyAt'] as DateTime?;
+      tailorAdditionalAmount =
+          (proposal['tailorAdditionalAmount'] as num?)?.toDouble() ?? 0;
+      tailorAdditionalRemarks = (proposal['tailorAdditionalRemarks'] as String?)
+          ?.trim();
+      if (expectedReadyAt == null) return;
     }
     setState(() => _respondingOfferId = offer.id);
     try {
@@ -767,6 +924,10 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
                 23,
                 59,
               ).millisecondsSinceEpoch,
+            if (decision == 'accept') ...{
+              'tailorAdditionalAmount': tailorAdditionalAmount,
+              'tailorAdditionalRemarks': tailorAdditionalRemarks ?? '',
+            },
           });
       final response = result.data is Map
           ? Map<String, dynamic>.from(result.data as Map)
@@ -777,7 +938,7 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
         SnackBar(
           content: Text(
             accepted
-                ? 'Accepted. The Customer can review the design, material, total and expected completion date before paying the 50% advance.'
+                ? 'Estimate sent. The Customer can review the total, any additional Tailor charge, and completion date before paying the 50% advance.'
                 : response['status'] == 'expired'
                 ? 'This offer expired. SuiSakhi is contacting the next eligible Tailor.'
                 : 'Request declined. SuiSakhi will offer it to the next eligible Tailor.',
@@ -807,46 +968,14 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
     if (_loadingOrders) {
       return const Center(child: CircularProgressIndicator());
     }
-    if (_orders.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: _loadOrders,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          children: [
-            SizedBox(
-              height: 420,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.inbox_outlined,
-                      size: 64,
-                      color: AppColors.textHint,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'No active orders',
-                      style: AppTextStyles.headlineMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Orders assigned to this Tailor profile will appear here. '
-                      'New offers are in the Offers tab.',
-                      style: AppTextStyles.bodyMedium,
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
+    final viewingOffers = _ordersStage == 'offered';
+    final visibleOrders = viewingOffers
+        ? const <DressOrder>[]
+        : _orders
+              .where((order) => _matchesOrdersStage(order, _ordersStage))
+              .toList(growable: false);
     final ordersByMonth = <String, List<DressOrder>>{};
-    for (final order in _orders) {
+    for (final order in visibleOrders) {
       final date = order.orderDate;
       final key = '${date.year}-${date.month.toString().padLeft(2, '0')}';
       ordersByMonth.putIfAbsent(key, () => <DressOrder>[]).add(order);
@@ -858,128 +987,341 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(20),
         children: [
-          Text(
-            'My Orders (${_orders.length})',
-            style: AppTextStyles.headlineMedium,
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Tailoring order progress',
+                  style: AppTextStyles.headlineMedium,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Rate card',
+                onPressed: () => unawaited(_openRateCard()),
+                icon: const Icon(Icons.price_change_outlined),
+              ),
+            ],
           ),
           const SizedBox(height: 16),
-          for (final monthOrders in ordersByMonth.values) ...[
+          PartnerWorkflowStageSummary(
+            title: 'Orders by stage',
+            selectedStage: _ordersStage,
+            stages: [
+              PartnerWorkflowStage(
+                key: 'all',
+                label: 'All orders',
+                count: _orders.length,
+                icon: Icons.dashboard_outlined,
+                color: AppColors.primary,
+              ),
+              PartnerWorkflowStage(
+                key: 'offered',
+                label: 'Offered',
+                count: _offerCount,
+                icon: Icons.mark_email_unread_outlined,
+                color: AppColors.warning,
+              ),
+              PartnerWorkflowStage(
+                key: 'customer',
+                label: 'Accepted · customer review',
+                count: _orders
+                    .where(
+                      (order) =>
+                          order.assignmentStatus ==
+                          'awaiting_customer_decision',
+                    )
+                    .length,
+                icon: Icons.rate_review_outlined,
+                color: const Color(0xFF2196F3),
+              ),
+              PartnerWorkflowStage(
+                key: 'collection',
+                label: 'Waiting for collection',
+                count: _orders
+                    .where(
+                      (order) =>
+                          order.status == OrderStatus.pending &&
+                          order.assignmentStatus == 'finalized',
+                    )
+                    .length,
+                icon: Icons.inventory_2_outlined,
+                color: const Color(0xFF795548),
+              ),
+              PartnerWorkflowStage(
+                key: 'collected',
+                label: 'Collected / at Tailor',
+                count: _orders
+                    .where(
+                      (order) => const {
+                        OrderStatus.pickedUp,
+                        OrderStatus.atTailor,
+                      }.contains(order.status),
+                    )
+                    .length,
+                icon: Icons.checkroom_outlined,
+                color: const Color(0xFF5C6BC0),
+              ),
+              PartnerWorkflowStage(
+                key: 'stitching',
+                label: 'Stitching in progress',
+                count: _orders
+                    .where((order) => order.status == OrderStatus.inStitching)
+                    .length,
+                icon: Icons.design_services_outlined,
+                color: const Color(0xFF2196F3),
+              ),
+              PartnerWorkflowStage(
+                key: 'quality',
+                label: 'In quality check',
+                count: _orders
+                    .where(
+                      (order) => const {
+                        OrderStatus.qcPending,
+                        OrderStatus.qcPassed,
+                      }.contains(order.status),
+                    )
+                    .length,
+                icon: Icons.fact_check_outlined,
+                color: const Color(0xFFFF5722),
+              ),
+              PartnerWorkflowStage(
+                key: 'ready',
+                label: 'Ready · delivery pending',
+                count: _orders
+                    .where(
+                      (order) =>
+                          order.status == OrderStatus.readyForPickup &&
+                          order.outboundHandoverAcceptedAt == null,
+                    )
+                    .length,
+                icon: Icons.inventory_rounded,
+                color: const Color(0xFF9C27B0),
+              ),
+              PartnerWorkflowStage(
+                key: 'delivery',
+                label: 'With delivery Partner',
+                count: _orders
+                    .where(
+                      (order) =>
+                          order.outboundHandoverAcceptedAt != null ||
+                          order.status == OrderStatus.outForDelivery,
+                    )
+                    .length,
+                icon: Icons.local_shipping_outlined,
+                color: const Color(0xFF00BCD4),
+              ),
+              PartnerWorkflowStage(
+                key: 'delivered',
+                label: 'Delivered',
+                count: _orders
+                    .where((order) => order.status == OrderStatus.delivered)
+                    .length,
+                icon: Icons.task_alt_rounded,
+                color: AppColors.success,
+              ),
+            ],
+            onStageSelected: (stage) => setState(() => _ordersStage = stage),
+          ),
+          const SizedBox(height: 18),
+          if (viewingOffers) ...[
             Text(
-              '${_monthLabel(monthOrders.first.orderDate)} (${monthOrders.length})',
-              style: AppTextStyles.titleMedium.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
+              'Offers awaiting your response ($_offerCount)',
+              style: AppTextStyles.titleMedium,
             ),
-            const SizedBox(height: 10),
-            ...monthOrders.map(
-              (order) => _OrderCard(
-                order: order,
-                onStatusUpdate: () => _updateStatus(order),
-                onArrangeMeasurement: () => _arrangeMeasurement(order),
-                onConfirmMeasurement: () =>
-                    _confirmProductionTask(order, 'confirmMeasurement'),
-                onReopenMeasurement: () =>
-                    _confirmProductionTask(order, 'reopenMeasurement'),
-                onReceivePickup: () =>
-                    _confirmProductionTask(order, 'receivePickup'),
-                onAssignPickupPartner:
-                    order.usesProductionAssignment &&
-                        [
-                          PaymentStatus.advancePaid,
-                          PaymentStatus.fullyPaid,
-                        ].contains(order.paymentStatus) &&
-                        [
-                          'awaiting_assignment',
-                          'assigned',
-                        ].contains(order.inboundPickupStatus)
-                    ? () => _assignInboundPickupPartner(order)
-                    : null,
-                onAssignOutboundPartner:
-                    order.usesProductionAssignment &&
-                        order.status == OrderStatus.readyForPickup &&
-                        order.paymentStatus == PaymentStatus.fullyPaid &&
-                        order.outboundHandoverAcceptedAt == null &&
-                        [
-                          "awaiting_assignment",
-                          "assigned",
-                        ].contains(order.outboundHandoverStatus)
-                    ? () => _assignOutboundHandoverPartner(order)
-                    : null,
-                onCollectPickup:
-                    order.inboundPickupStatus == 'assigned' &&
-                        order.inboundPickupPartnerType == 'tailor' &&
-                        order.inboundPickupPartnerAccountId ==
-                            widget.accountId?.trim() &&
-                        order.inboundPickupPartnerProfileId ==
-                            widget.tailorProfileId?.trim()
-                    ? () => _advancePartnerHandover(order, 'collectInbound')
-                    : null,
-                onDeclinePickup:
-                    order.inboundPickupStatus == 'assigned' &&
-                        order.inboundPickupPartnerType == 'tailor' &&
-                        order.inboundPickupPartnerAccountId ==
-                            widget.accountId?.trim() &&
-                        order.inboundPickupPartnerProfileId ==
-                            widget.tailorProfileId?.trim()
-                    ? () => _advancePartnerHandover(order, 'declineInbound')
-                    : null,
-                onAcceptDelivery:
-                    order.outboundHandoverStatus == 'assigned' &&
-                        order.outboundHandoverPartnerType == 'tailor' &&
-                        order.outboundHandoverPartnerAccountId ==
-                            widget.accountId?.trim() &&
-                        order.outboundHandoverPartnerProfileId ==
-                            widget.tailorProfileId?.trim() &&
-                        order.status == OrderStatus.readyForPickup &&
-                        order.paymentStatus == PaymentStatus.fullyPaid
-                    ? () => _advancePartnerHandover(order, 'accept')
-                    : null,
-                onDeclineDelivery:
-                    order.outboundHandoverStatus == 'assigned' &&
-                        order.outboundHandoverPartnerType == 'tailor' &&
-                        order.outboundHandoverPartnerAccountId ==
-                            widget.accountId?.trim() &&
-                        order.outboundHandoverPartnerProfileId ==
-                            widget.tailorProfileId?.trim()
-                    ? () => _advancePartnerHandover(order, 'declineOutbound')
-                    : null,
-                onMarkDelivered:
-                    order.status == OrderStatus.outForDelivery &&
-                        order.deliveryPartnerType == 'tailor' &&
-                        order.deliveryPartnerAccountId ==
-                            widget.accountId?.trim() &&
-                        order.deliveryPartnerProfileId ==
-                            widget.tailorProfileId?.trim()
-                    ? () => _advancePartnerHandover(order, 'delivered')
-                    : null,
-                onResolveWarranty:
-                    order.status == OrderStatus.delivered &&
-                        order.warrantyClaimStatus == 'open'
-                    ? () => _resolveWarrantyIssue(order)
-                    : null,
-                onEditGarmentRecord:
-                    order.usesProductionAssignment &&
-                        [
-                          OrderStatus.qcPending,
-                          OrderStatus.qcPassed,
-                          OrderStatus.readyForPickup,
-                        ].contains(order.status) &&
-                        order.outboundHandoverAcceptedAt == null
-                    ? () => _editGarmentRecord(order)
-                    : null,
-                onCallWarrantyCustomer:
-                    (order.customerPhone?.trim().isNotEmpty == true)
-                    ? () => _callWarrantyCustomer(order.customerPhone!)
-                    : null,
-                onAiChecklist: () => _showTailorAiChecklist(context, order),
-              ),
+            const SizedBox(height: 12),
+            _buildOffersList(),
+          ] else ...[
+            Text(
+              'Tailoring orders (${visibleOrders.length})',
+              style: AppTextStyles.titleMedium,
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 12),
+            if (visibleOrders.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 38),
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.inbox_outlined,
+                      size: 54,
+                      color: AppColors.textHint,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      _ordersStage == 'all'
+                          ? 'No active tailoring orders'
+                          : 'No orders at this stage',
+                      style: AppTextStyles.titleMedium,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Pull down to refresh. Select Offered above to review new requests.',
+                      style: AppTextStyles.bodySmall,
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
+              ),
+            for (final monthOrders in ordersByMonth.values) ...[
+              Text(
+                '${_monthLabel(monthOrders.first.orderDate)} (${monthOrders.length})',
+                style: AppTextStyles.titleMedium.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 10),
+              ...monthOrders.map(
+                (order) => _OrderCard(
+                  order: order,
+                  accountId: widget.accountId?.trim() ?? '',
+                  profileId: widget.tailorProfileId?.trim() ?? '',
+                  onStatusUpdate: () => _updateStatus(order),
+                  onArrangeMeasurement: () => _arrangeMeasurement(order),
+                  onConfirmMeasurement: () =>
+                      _confirmProductionTask(order, 'confirmMeasurement'),
+                  onReopenMeasurement: () =>
+                      _confirmProductionTask(order, 'reopenMeasurement'),
+                  onReceivePickup: () =>
+                      _confirmProductionTask(order, 'receivePickup'),
+                  onAssignPickupPartner:
+                      order.usesProductionAssignment &&
+                          [
+                            PaymentStatus.advancePaid,
+                            PaymentStatus.fullyPaid,
+                          ].contains(order.paymentStatus) &&
+                          [
+                            'awaiting_assignment',
+                            'assigned',
+                          ].contains(order.inboundPickupStatus)
+                      ? () => _assignInboundPickupPartner(order)
+                      : null,
+                  onAssignOutboundPartner:
+                      order.usesProductionAssignment &&
+                          order.status == OrderStatus.readyForPickup &&
+                          order.paymentStatus == PaymentStatus.fullyPaid &&
+                          order.outboundHandoverAcceptedAt == null &&
+                          [
+                            "awaiting_assignment",
+                            "assigned",
+                          ].contains(order.outboundHandoverStatus)
+                      ? () => _assignOutboundHandoverPartner(order)
+                      : null,
+                  onCollectPickup:
+                      !order.usesProductionAssignment &&
+                          order.inboundPickupStatus == 'assigned' &&
+                          order.inboundPickupPartnerType == 'tailor' &&
+                          order.inboundPickupPartnerAccountId ==
+                              widget.accountId?.trim() &&
+                          order.inboundPickupPartnerProfileId ==
+                              widget.tailorProfileId?.trim()
+                      ? () => _advancePartnerHandover(order, 'collectInbound')
+                      : null,
+                  onDeclinePickup:
+                      !order.usesProductionAssignment &&
+                          order.inboundPickupStatus == 'assigned' &&
+                          order.inboundPickupPartnerType == 'tailor' &&
+                          order.inboundPickupPartnerAccountId ==
+                              widget.accountId?.trim() &&
+                          order.inboundPickupPartnerProfileId ==
+                              widget.tailorProfileId?.trim()
+                      ? () => _advancePartnerHandover(order, 'declineInbound')
+                      : null,
+                  onAcceptDelivery:
+                      order.outboundHandoverStatus == 'assigned' &&
+                          order.outboundHandoverPartnerType == 'tailor' &&
+                          order.outboundHandoverPartnerAccountId ==
+                              widget.accountId?.trim() &&
+                          order.outboundHandoverPartnerProfileId ==
+                              widget.tailorProfileId?.trim() &&
+                          order.status == OrderStatus.readyForPickup &&
+                          order.paymentStatus == PaymentStatus.fullyPaid
+                      ? () => _advancePartnerHandover(order, 'accept')
+                      : null,
+                  onDeclineDelivery:
+                      order.outboundHandoverStatus == 'assigned' &&
+                          order.outboundHandoverPartnerType == 'tailor' &&
+                          order.outboundHandoverPartnerAccountId ==
+                              widget.accountId?.trim() &&
+                          order.outboundHandoverPartnerProfileId ==
+                              widget.tailorProfileId?.trim()
+                      ? () => _advancePartnerHandover(order, 'declineOutbound')
+                      : null,
+                  onConfirmOutboundHandover:
+                      order.usesProductionAssignment &&
+                          order.status == OrderStatus.outForDelivery &&
+                          order.outboundHandoverStatus == 'in_transit' &&
+                          order.outboundHandoverHandedOverAt == null &&
+                          const {
+                            'measurementPartner',
+                            'deliveryPartner',
+                          }.contains(order.outboundHandoverPartnerType)
+                      ? () => _advancePartnerHandover(
+                          order,
+                          'confirmOutboundHandover',
+                        )
+                      : null,
+                  onMarkDelivered:
+                      order.status == OrderStatus.outForDelivery &&
+                          order.deliveryPartnerType == 'tailor' &&
+                          order.deliveryPartnerAccountId ==
+                              widget.accountId?.trim() &&
+                          order.deliveryPartnerProfileId ==
+                              widget.tailorProfileId?.trim()
+                      ? () => _advancePartnerHandover(order, 'delivered')
+                      : null,
+                  onResolveWarranty:
+                      order.status == OrderStatus.delivered &&
+                          order.warrantyClaimStatus == 'open'
+                      ? () => _resolveWarrantyIssue(order)
+                      : null,
+                  onEditGarmentRecord:
+                      order.usesProductionAssignment &&
+                          [
+                            OrderStatus.qcPending,
+                            OrderStatus.qcPassed,
+                            OrderStatus.readyForPickup,
+                          ].contains(order.status) &&
+                          order.outboundHandoverAcceptedAt == null
+                      ? () => _editGarmentRecord(order)
+                      : null,
+                  onCallWarrantyCustomer:
+                      (order.customerPhone?.trim().isNotEmpty == true)
+                      ? () => _callWarrantyCustomer(order.customerPhone!)
+                      : null,
+                  onAiChecklist: () => _showTailorAiChecklist(context, order),
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
           ],
         ],
       ),
     );
   }
+
+  bool _matchesOrdersStage(DressOrder order, String stage) => switch (stage) {
+    'customer' => order.assignmentStatus == 'awaiting_customer_decision',
+    'collection' =>
+      order.status == OrderStatus.pending &&
+          order.assignmentStatus == 'finalized',
+    'collected' => const {
+      OrderStatus.pickedUp,
+      OrderStatus.atTailor,
+    }.contains(order.status),
+    'stitching' => order.status == OrderStatus.inStitching,
+    'quality' => const {
+      OrderStatus.qcPending,
+      OrderStatus.qcPassed,
+    }.contains(order.status),
+    'ready' =>
+      order.status == OrderStatus.readyForPickup &&
+          order.outboundHandoverAcceptedAt == null,
+    'delivery' =>
+      order.outboundHandoverAcceptedAt != null ||
+          order.status == OrderStatus.outForDelivery,
+    'delivered' => order.status == OrderStatus.delivered,
+    _ => true,
+  };
 
   String _monthLabel(DateTime date) {
     const monthNames = [
@@ -1285,6 +1627,8 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
         'accept' => 'Return handover started.',
         'declineOutbound' =>
           'Delivery task passed to the next eligible Partner.',
+        'confirmOutboundHandover' =>
+          'Handover to the delivery Partner recorded.',
         _ => 'Order delivered to the Customer.',
       };
       ScaffoldMessenger.of(
@@ -1577,12 +1921,41 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
         measurementPartnerAccountId: plan.measurementPartnerAccountId,
         measurementPartnerProfileId: plan.measurementPartnerProfileId,
         notes: plan.notes,
+        requiredMeasurementCriteria: plan.requiredMeasurementCriteria,
       );
+      var voiceNoteSent = true;
+      if (plan.voiceNotePath != null) {
+        try {
+          final file = File(plan.voiceNotePath!);
+          final bytes = await file.readAsBytes();
+          if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
+            throw StateError('Voice notes must be no larger than 2 MB.');
+          }
+          await OrderLifecycleService.saveTailoringOrderInstruction(
+            orderId: order.id,
+            requestId: DateTime.now().microsecondsSinceEpoch
+                .toRadixString(16)
+                .padLeft(32, '0'),
+            accountId: widget.accountId!.trim(),
+            profileId: widget.tailorProfileId!.trim(),
+            audioBytes: bytes,
+            audioDurationSeconds: plan.voiceNoteDurationSeconds,
+          );
+          await _deleteTemporaryAudio(plan.voiceNotePath!);
+        } catch (_) {
+          voiceNoteSent = false;
+          await _deleteTemporaryAudio(plan.voiceNotePath!);
+        }
+      }
       await _loadOrders();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Measurement plan shared with the Customer.'),
+          SnackBar(
+            content: Text(
+              voiceNoteSent
+                  ? 'Measurement plan shared with the Customer.'
+                  : 'Plan saved; the voice note could not be sent. Reopen Arrange measurement to retry.',
+            ),
           ),
         );
       }
@@ -1608,14 +1981,52 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
     return ListenableBuilder(
       listenable: AppState.instance,
       builder: (context, _) {
-        final rates = AppState.instance.rates;
+        final rates = StitchingPricingService.canonicalRates(
+          AppState.instance.rates,
+        ).where((rate) => rate.basePrice > 0).toList(growable: false);
         return ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            Text(
-              'Current Stitching Rates',
-              style: AppTextStyles.headlineMedium,
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(() => _showRateCard = false),
+                icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                label: const Text('Back to order progress'),
+              ),
             ),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Current Stitching Rates',
+                    style: AppTextStyles.headlineMedium,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Refresh rates',
+                  onPressed: _refreshingRateList
+                      ? null
+                      : () => unawaited(_refreshRateList()),
+                  icon: _refreshingRateList
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh_rounded),
+                ),
+              ],
+            ),
+            if (_rateListError != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  _rateListError!,
+                  style: AppTextStyles.bodySmall.copyWith(
+                    color: AppColors.error,
+                  ),
+                ),
+              ),
             const SizedBox(height: 4),
             Text(
               'Set by shop owner — for your reference',
@@ -1659,7 +2070,13 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(r.dressType, style: AppTextStyles.titleMedium),
+                          Text(
+                            StitchingCatalogMetadata.dressTypeLabel(
+                                  r.dressType,
+                                ) ??
+                                r.dressType,
+                            style: AppTextStyles.titleMedium,
+                          ),
                           if (r.notes != null && r.notes!.isNotEmpty)
                             Text(
                               r.notes!,
@@ -1909,6 +2326,21 @@ String _measurementMethodLabel(String method) {
   };
 }
 
+String _measurementAppointmentWindowLabel(
+  BuildContext context,
+  DressOrder order,
+) {
+  final appointment = order.measurementAppointmentAt!.toLocal();
+  if (order.measurementMethod == 'video_appointment') {
+    return TimeOfDay.fromDateTime(appointment).format(context);
+  }
+  return switch (order.measurementAppointmentWindow) {
+    'morning_9_1' => '9:00 AM–1:00 PM',
+    'evening_4_7' => '4:00 PM–7:00 PM',
+    _ => appointment.hour < 14 ? '9:00 AM–1:00 PM' : '4:00 PM–7:00 PM',
+  };
+}
+
 String _measurementStatusLabel(String? status) {
   if (status == null || status.isEmpty) return 'not started';
   return switch (status) {
@@ -1944,12 +2376,18 @@ class _MeasurementPlanDraft {
     this.measurementPartnerAccountId,
     this.measurementPartnerProfileId,
     this.notes,
+    this.voiceNotePath,
+    this.voiceNoteDurationSeconds = 0,
+    required this.requiredMeasurementCriteria,
   });
 
   final String method;
   final String? measurementPartnerAccountId;
   final String? measurementPartnerProfileId;
   final String? notes;
+  final String? voiceNotePath;
+  final int voiceNoteDurationSeconds;
+  final List<String> requiredMeasurementCriteria;
 }
 
 class _MeasurementPlanDialog extends StatefulWidget {
@@ -1997,10 +2435,20 @@ class _MeasurementPlanDialogState extends State<_MeasurementPlanDialog> {
 
   late String _method;
   String _notes = '';
+  final Set<String> _requiredMeasurementCriteria = GarmentMeasurementCatalog
+      .keys
+      .toSet();
   List<Map<String, dynamic>> _measurementPartners = const [];
   bool _loadingPartners = false;
   String? _partnerLoadError;
   String? _selectedPartnerKey;
+  final AudioRecorder _voiceRecorder = AudioRecorder();
+  String? _voiceNotePath;
+  String? _activeVoiceRecordingPath;
+  bool _keepVoiceNoteFile = false;
+  bool _recordingVoiceNote = false;
+  int _voiceNoteSeconds = 0;
+  Timer? _voiceNoteTimer;
 
   bool get _needsPartner => const {
     'measurement_partner_home_visit',
@@ -2016,7 +2464,8 @@ class _MeasurementPlanDialogState extends State<_MeasurementPlanDialog> {
   }
 
   bool get _canSave {
-    return !_needsPartner || (!_loadingPartners && _selectedPartner != null);
+    return _requiredMeasurementCriteria.isNotEmpty &&
+        (!_needsPartner || (!_loadingPartners && _selectedPartner != null));
   }
 
   @override
@@ -2029,6 +2478,12 @@ class _MeasurementPlanDialogState extends State<_MeasurementPlanDialog> {
         ? savedMethod!
         : 'measurement_partner_home_visit';
     _notes = widget.order.measurementNotes ?? '';
+    final savedCriteria = widget.order.requiredMeasurementCriteria;
+    if (savedCriteria != null && savedCriteria.isNotEmpty) {
+      _requiredMeasurementCriteria
+        ..clear()
+        ..addAll(savedCriteria);
+    }
     final assignedAccountId = widget.order.measurementPartnerAccountId;
     final assignedProfileId = widget.order.measurementPartnerProfileId;
     if (assignedAccountId != null && assignedProfileId != null) {
@@ -2098,15 +2553,104 @@ class _MeasurementPlanDialogState extends State<_MeasurementPlanDialog> {
   }
 
   void _save() {
-    if (!_canSave) return;
+    if (!_canSave || _recordingVoiceNote) return;
+    _keepVoiceNoteFile = true;
     Navigator.of(context).pop(
       _MeasurementPlanDraft(
         method: _method,
         measurementPartnerAccountId: _selectedPartner?['accountId']?.toString(),
         measurementPartnerProfileId: _selectedPartner?['profileId']?.toString(),
         notes: _notes.trim().isEmpty ? null : _notes.trim(),
+        voiceNotePath: _voiceNotePath,
+        voiceNoteDurationSeconds: _voiceNoteSeconds,
+        requiredMeasurementCriteria: GarmentMeasurementCatalog.keys
+            .where(_requiredMeasurementCriteria.contains)
+            .toList(growable: false),
       ),
     );
+  }
+
+  Future<void> _toggleVoiceNote() async {
+    if (_recordingVoiceNote) {
+      await _stopVoiceNote();
+      return;
+    }
+    try {
+      final hasPermission = await _voiceRecorder.hasPermission();
+      if (!mounted) return;
+      if (!hasPermission) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Allow microphone access to record a voice note.'),
+          ),
+        );
+        return;
+      }
+      final path =
+          '${Directory.systemTemp.path}/suisakhi_tailor_note_${DateTime.now().microsecondsSinceEpoch}.m4a';
+      await _voiceRecorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          sampleRate: 16000,
+          numChannels: 1,
+          bitRate: 64000,
+        ),
+        path: path,
+      );
+      if (!mounted) return;
+      setState(() {
+        _recordingVoiceNote = true;
+        _activeVoiceRecordingPath = path;
+        _voiceNoteSeconds = 0;
+        _voiceNotePath = null;
+      });
+      _voiceNoteTimer?.cancel();
+      _voiceNoteTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted || !_recordingVoiceNote) return;
+        setState(() => _voiceNoteSeconds++);
+        if (_voiceNoteSeconds >= 60) unawaited(_stopVoiceNote());
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not start voice recording.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _stopVoiceNote() async {
+    if (!_recordingVoiceNote) return;
+    _voiceNoteTimer?.cancel();
+    _voiceNoteTimer = null;
+    try {
+      final path = await _voiceRecorder.stop();
+      if (!mounted) return;
+      setState(() {
+        _recordingVoiceNote = false;
+        _activeVoiceRecordingPath = null;
+        _voiceNotePath = path?.isNotEmpty == true ? path : null;
+      });
+      if (_voiceNotePath == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('The voice note could not be saved.')),
+        );
+      }
+    } catch (_) {
+      if (mounted) setState(() => _recordingVoiceNote = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _voiceNoteTimer?.cancel();
+    if (_recordingVoiceNote) unawaited(_voiceRecorder.stop());
+    if (!_keepVoiceNoteFile) {
+      final path = _voiceNotePath ?? _activeVoiceRecordingPath;
+      if (path != null) unawaited(_deleteTemporaryAudio(path));
+    }
+    _voiceRecorder.dispose();
+    super.dispose();
   }
 
   @override
@@ -2124,6 +2668,31 @@ class _MeasurementPlanDialogState extends State<_MeasurementPlanDialog> {
                 'Choose the method that fits this order. You decide how the Customer’s measurements will be confirmed.',
                 style: AppTextStyles.bodySmall,
               ),
+              const SizedBox(height: 10),
+              Text(
+                'Measurements needed for this garment',
+                style: AppTextStyles.titleMedium,
+              ),
+              Text(
+                'Choose the fields the Partner should capture. The Tailor can still review all 22 Customer measurements on the order.',
+                style: AppTextStyles.bodySmall,
+              ),
+              const SizedBox(height: 4),
+              for (final spec in GarmentMeasurementCatalog.all)
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(spec.key, style: AppTextStyles.bodySmall),
+                  value: _requiredMeasurementCriteria.contains(spec.key),
+                  onChanged: (checked) => setState(() {
+                    if (checked == true) {
+                      _requiredMeasurementCriteria.add(spec.key);
+                    } else {
+                      _requiredMeasurementCriteria.remove(spec.key);
+                    }
+                  }),
+                ),
               const SizedBox(height: 10),
               RadioGroup<String>(
                 groupValue: _method,
@@ -2231,12 +2800,52 @@ class _MeasurementPlanDialogState extends State<_MeasurementPlanDialog> {
                 maxLines: 4,
                 maxLength: 1200,
                 decoration: const InputDecoration(
-                  labelText: 'Instructions for the Customer',
+                  labelText: 'Instructions for the Customer and Partner',
                   hintText:
-                      'For example: please keep the reference dress ready.',
+                      'For example: please keep the reference dress ready, or capture the waist and hip measurements carefully.',
                   alignLabelWithHint: true,
                 ),
                 onChanged: (value) => _notes = value,
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _toggleVoiceNote,
+                    icon: Icon(
+                      _recordingVoiceNote
+                          ? Icons.stop_circle
+                          : Icons.mic_none_rounded,
+                    ),
+                    label: Text(
+                      _recordingVoiceNote
+                          ? 'Stop · ${_voiceNoteSeconds}s'
+                          : _voiceNotePath == null
+                          ? 'Optional voice note'
+                          : 'Voice note ready',
+                    ),
+                  ),
+                  if (_voiceNotePath != null)
+                    IconButton(
+                      tooltip: 'Remove voice note',
+                      onPressed: () {
+                        final path = _voiceNotePath;
+                        setState(() => _voiceNotePath = null);
+                        if (path != null) {
+                          unawaited(_deleteTemporaryAudio(path));
+                        }
+                      },
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+                ],
+              ),
+              Text(
+                'Optional · shared with the Customer in the order notes.',
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.textHint,
+                ),
               ),
             ],
           ),
@@ -2310,43 +2919,10 @@ class _TailorPayoutBanner extends StatelessWidget {
   }
 }
 
-class _TabBtn extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  const _TabBtn({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-        decoration: BoxDecoration(
-          color: selected ? AppColors.primary : AppColors.surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: selected ? AppColors.primary : AppColors.divider,
-          ),
-        ),
-        child: Text(
-          label,
-          style: AppTextStyles.labelMedium.copyWith(
-            color: selected ? Colors.white : AppColors.textSecondary,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _OrderCard extends StatelessWidget {
   final DressOrder order;
+  final String accountId;
+  final String profileId;
   final VoidCallback onStatusUpdate;
   final VoidCallback onArrangeMeasurement;
   final VoidCallback onConfirmMeasurement;
@@ -2358,6 +2934,7 @@ class _OrderCard extends StatelessWidget {
   final VoidCallback? onDeclinePickup;
   final VoidCallback? onAcceptDelivery;
   final VoidCallback? onDeclineDelivery;
+  final VoidCallback? onConfirmOutboundHandover;
   final VoidCallback? onMarkDelivered;
   final VoidCallback? onResolveWarranty;
   final VoidCallback? onCallWarrantyCustomer;
@@ -2366,6 +2943,8 @@ class _OrderCard extends StatelessWidget {
 
   const _OrderCard({
     required this.order,
+    required this.accountId,
+    required this.profileId,
     required this.onStatusUpdate,
     required this.onArrangeMeasurement,
     required this.onConfirmMeasurement,
@@ -2377,6 +2956,7 @@ class _OrderCard extends StatelessWidget {
     required this.onDeclinePickup,
     required this.onAcceptDelivery,
     required this.onDeclineDelivery,
+    required this.onConfirmOutboundHandover,
     required this.onMarkDelivered,
     required this.onResolveWarranty,
     required this.onCallWarrantyCustomer,
@@ -2395,6 +2975,16 @@ class _OrderCard extends StatelessWidget {
     final measurementUnit = order.measurementSubmittedUnit == 'cm'
         ? 'cm'
         : 'in';
+    final awaitingCustomerDecision =
+        order.assignmentStatus == 'awaiting_customer_decision';
+    final customerMeasurements = order.measurements ?? const <String, String>{};
+    final customerMeasurementsByNumber = <int, String>{};
+    for (final entry in customerMeasurements.entries) {
+      final spec = GarmentMeasurementCatalog.forAnyKey(entry.key);
+      if (spec != null && entry.value.trim().isNotEmpty) {
+        customerMeasurementsByNumber[spec.number] = entry.value.trim();
+      }
+    }
     final fabricEstimateMeters =
         order.fabricPurchaseEstimate?['estimatedMeters'];
     final canUpdate =
@@ -2404,7 +2994,9 @@ class _OrderCard extends StatelessWidget {
               OrderStatus.pending,
               OrderStatus.pickedUp,
             ].contains(order.status));
-    final statusColor = order.usesProductionAssignment
+    final statusColor = awaitingCustomerDecision
+        ? AppColors.warning
+        : order.usesProductionAssignment
         ? AppColors.success
         : order.status.color;
     return Container(
@@ -2477,13 +3069,15 @@ class _OrderCard extends StatelessWidget {
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
-                    color: order.status.color.withValues(alpha: 0.12),
+                    color: statusColor.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Text(
-                    order.status.label,
+                    awaitingCustomerDecision
+                        ? 'Waiting for customer'
+                        : order.status.label,
                     style: AppTextStyles.bodySmall.copyWith(
-                      color: order.status.color,
+                      color: statusColor,
                       fontWeight: FontWeight.w600,
                     ),
                     maxLines: 1,
@@ -2501,6 +3095,8 @@ class _OrderCard extends StatelessWidget {
               'At tailor',
               'Stitching',
               'Quality',
+              'Ready',
+              'With partner',
               'Delivered',
             ],
             currentStep: switch (order.status) {
@@ -2509,13 +3105,49 @@ class _OrderCard extends StatelessWidget {
               OrderStatus.atTailor => 2,
               OrderStatus.inStitching => 3,
               OrderStatus.qcPending || OrderStatus.qcPassed => 4,
-              OrderStatus.readyForPickup || OrderStatus.outForDelivery => 5,
-              OrderStatus.delivered => 5,
+              OrderStatus.readyForPickup =>
+                order.outboundHandoverAcceptedAt == null ? 5 : 6,
+              OrderStatus.outForDelivery => 6,
+              OrderStatus.delivered => 7,
               OrderStatus.cancelled => 0,
             },
           ),
           if (order.usesProductionAssignment) ...[
             const SizedBox(height: 10),
+            Text(
+              'Order date · ${MaterialLocalizations.of(context).formatMediumDate(order.orderDate.toLocal())}',
+              style: AppTextStyles.bodySmall.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (awaitingCustomerDecision) ...[
+              const SizedBox(height: 6),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.warning.withValues(alpha: .08),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'You accepted this order. The Customer is reviewing the design, price and completion date. Work can start after the Customer confirms and pays the advance.',
+                  style: AppTextStyles.bodySmall.copyWith(
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+            if (awaitingCustomerDecision &&
+                order.tailorAdditionalAmount > 0) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Your additional charge · +₹${order.tailorAdditionalAmount.toStringAsFixed(0)}${(order.tailorAdditionalRemarks ?? '').trim().isEmpty ? '' : ' · ${order.tailorAdditionalRemarks!.trim()}'}',
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.primary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -2528,6 +3160,12 @@ class _OrderCard extends StatelessWidget {
                         OrderDesignReferences(
                           customerPreviews: order.customerFabricPreviewAssets,
                           originalCatalogueImageUrl: order.designImageUrl,
+                          originalImageLabel:
+                              order.designSource == 'customer_upload'
+                              ? 'Customer-uploaded design reference'
+                              : 'Selected design · tailor construction reference',
+                          showOriginalAsPrimary:
+                              order.designSource == 'customer_upload',
                         ),
                       if ((order.designTemplateTitle ?? '').isNotEmpty)
                         Text(
@@ -2581,6 +3219,14 @@ class _OrderCard extends StatelessWidget {
                           ),
                         ),
                       OrderInstructionMediaLinks(media: order.instructionMedia),
+                      if (order.usesProductionAssignment)
+                        TailoringInstructionThread(
+                          orderId: order.id,
+                          orderStatus: order.status.name,
+                          customerView: false,
+                          accountId: accountId,
+                          profileId: profileId,
+                        ),
                       if ((order.customerFabricPhotoPath ?? '').isNotEmpty)
                         _CustomerFabricAssetButton(
                           path: order.customerFabricPhotoPath!,
@@ -2611,10 +3257,45 @@ class _OrderCard extends StatelessWidget {
                         style: AppTextStyles.bodySmall,
                       ),
                       Text(
-                        'Finalized after Customer paid the 50% advance.',
+                        awaitingCustomerDecision
+                            ? 'Waiting for Customer decision and advance payment.'
+                            : 'Finalized after Customer paid the 50% advance.',
                         style: AppTextStyles.bodySmall.copyWith(
                           color: AppColors.textHint,
                         ),
+                      ),
+                      const SizedBox(height: 8),
+                      ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: const EdgeInsets.only(bottom: 8),
+                        title: const Text('Customer measurements · 22 points'),
+                        subtitle: Text(
+                          customerMeasurements.isEmpty
+                              ? 'No measurements supplied'
+                              : 'Customer supplied measurements are shown in cm',
+                          style: AppTextStyles.bodySmall,
+                        ),
+                        children: [
+                          for (final spec in GarmentMeasurementCatalog.all)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(child: Text(spec.key)),
+                                  Text(
+                                    customerMeasurementsByNumber[spec.number] ==
+                                            null
+                                        ? 'Not provided'
+                                        : '${customerMeasurementsByNumber[spec.number]} cm',
+                                    style: AppTextStyles.bodySmall.copyWith(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
                       ),
                       const SizedBox(height: 6),
                       Text(
@@ -2643,7 +3324,7 @@ class _OrderCard extends StatelessWidget {
                         Padding(
                           padding: const EdgeInsets.only(top: 3),
                           child: Text(
-                            'Appointment · ${MaterialLocalizations.of(context).formatMediumDate(order.measurementAppointmentAt!.toLocal())} at ${TimeOfDay.fromDateTime(order.measurementAppointmentAt!.toLocal()).format(context)}',
+                            'Appointment · ${MaterialLocalizations.of(context).formatMediumDate(order.measurementAppointmentAt!.toLocal())} · ${_measurementAppointmentWindowLabel(context, order)}',
                             style: AppTextStyles.bodySmall,
                           ),
                         ),
@@ -2852,7 +3533,10 @@ class _OrderCard extends StatelessWidget {
                 PaymentStatus.fullyPaid,
               ].contains(order.paymentStatus)) ...[
             if (![
+              OrderStatus.inStitching,
+              OrderStatus.qcPending,
               OrderStatus.readyForPickup,
+              OrderStatus.qcPassed,
               OrderStatus.outForDelivery,
               OrderStatus.delivered,
             ].contains(order.status)) ...[
@@ -2987,6 +3671,26 @@ class _OrderCard extends StatelessWidget {
                 child: TextButton(
                   onPressed: onDeclineDelivery,
                   child: const Text('Can’t take this delivery'),
+                ),
+              ),
+            ],
+            if (onConfirmOutboundHandover != null) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: onConfirmOutboundHandover,
+                  icon: const Icon(Icons.inventory_2_outlined),
+                  label: const Text('Confirm handed to delivery Partner'),
+                ),
+              ),
+            ],
+            if (order.outboundHandoverHandedOverAt != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Handed to ${order.deliveryPartnerName ?? 'delivery Partner'} · ${MaterialLocalizations.of(context).formatMediumDate(order.outboundHandoverHandedOverAt!.toLocal())} · ${TimeOfDay.fromDateTime(order.outboundHandoverHandedOverAt!.toLocal()).format(context)}',
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.success,
                 ),
               ),
             ],

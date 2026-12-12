@@ -13,6 +13,7 @@ import '../../models/prd_catalog.dart';
 import '../../services/smart_assist_service.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../widgets/partner/partner_availability_card.dart';
+import '../../widgets/partner/partner_workflow_stage_summary.dart';
 import '../../widgets/orders/delivery_pin_dialog.dart';
 import '../../widgets/orders/optional_pickup_photo_dialog.dart';
 import '../../widgets/orders/order_tracking_tag.dart';
@@ -37,13 +38,13 @@ class DeliveryDashboardScreen extends StatefulWidget {
 }
 
 class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
-  int _tab = 0; // 0 = Available, 1 = Inbound Pickup, 2 = My Deliveries
+  String _deliveryStage = 'pending';
+  String _myDeliveryFilter = 'active';
   late int _serviceGroup; // 0 = Tailoring, 1 = Garment Care, 2 = Other
   List<DressOrder> _available = [];
   List<DressOrder> _mine = [];
   List<DressOrder> _inboundPickups = [];
   bool _loading = true;
-  double _earnings = 0;
   bool _subscriptionActive = true;
   String? _deliveryAccountId;
   String? _deliveryProfileId;
@@ -152,10 +153,6 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
         }
       }
 
-      // Load delivery fee to calculate earnings
-      final settings = await AppState.instance.getDeliverySettings();
-      final feePerOrder = settings['feePerOrder'] ?? 50.0;
-
       // Orders ready for delivery (available to pick up)
       final availSnap = await FirebaseFirestore.instance
           .collection('orders')
@@ -177,10 +174,6 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
                   'inboundPickupPartnerAccountId',
                   isEqualTo: _deliveryAccountId,
                 )
-                .where(
-                  'inboundPickupPartnerProfileId',
-                  isEqualTo: _deliveryProfileId,
-                )
                 .where('inboundPickupStatus', isEqualTo: 'assigned')
                 .get();
 
@@ -194,12 +187,12 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
                     (order.usesProductionAssignment &&
                         order.paymentStatus == PaymentStatus.fullyPaid &&
                         order.outboundHandoverStatus == 'assigned' &&
-                        order.outboundHandoverPartnerType ==
-                            'deliveryPartner' &&
+                        const {
+                          'measurementPartner',
+                          'deliveryPartner',
+                        }.contains(order.outboundHandoverPartnerType) &&
                         order.outboundHandoverPartnerAccountId ==
-                            _deliveryAccountId &&
-                        order.outboundHandoverPartnerProfileId ==
-                            _deliveryProfileId),
+                            _deliveryAccountId),
               )
               .toList();
           _mine =
@@ -215,12 +208,18 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
           _inboundPickups =
               pickupSnap == null
                     ? <DressOrder>[]
-                    : pickupSnap.docs.map(_fromDoc).toList()
+                    : pickupSnap.docs
+                          .map(_fromDoc)
+                          .where(
+                            (order) =>
+                                order.status != OrderStatus.cancelled &&
+                                const {
+                                  'measurementPartner',
+                                  'deliveryPartner',
+                                }.contains(order.inboundPickupPartnerType),
+                          )
+                          .toList()
                 ..sort((a, b) => b.orderDate.compareTo(a.orderDate));
-          final delivered = _mine
-              .where((o) => o.status == OrderStatus.delivered)
-              .length;
-          _earnings = delivered * feePerOrder;
           _loading = false;
         });
       }
@@ -388,22 +387,31 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
     return Scaffold(
       backgroundColor: AppColors.background,
       body: SafeArea(
-        child: Column(
-          children: [
-            _buildHeader(context),
-            if (!_subscriptionActive) _buildSubscriptionBanner(),
-            _availabilityCard(),
-            _buildServiceGroups(),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _serviceGroup == 1
-                  ? _buildGarmentCareDeliveries()
-                  : _serviceGroup == 2
-                  ? _buildOtherDeliveries()
-                  : _buildOrderQueue(),
-            ),
-          ],
+        child: RefreshIndicator(
+          onRefresh: _loadData,
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverToBoxAdapter(child: _buildHeader(context)),
+              if (!_subscriptionActive)
+                SliverToBoxAdapter(child: _buildSubscriptionBanner()),
+              SliverToBoxAdapter(child: _availabilityCard()),
+              SliverToBoxAdapter(child: _buildServiceGroups()),
+              SliverToBoxAdapter(
+                child: _loading
+                    ? const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 48),
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    : _serviceGroup == 1
+                    ? _buildGarmentCareDeliveries()
+                    : _serviceGroup == 2
+                    ? _buildOtherDeliveries()
+                    : _buildOrderQueue(),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 24)),
+            ],
+          ),
         ),
       ),
     );
@@ -420,7 +428,7 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
             selected: _serviceGroup == 0,
             onTap: () => setState(() {
               _serviceGroup = 0;
-              _tab = 0;
+              _deliveryStage = 'pending';
             }),
           ),
           const SizedBox(width: 8),
@@ -435,7 +443,7 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
             selected: _serviceGroup == 2,
             onTap: () => setState(() {
               _serviceGroup = 2;
-              _tab = 0;
+              _deliveryStage = 'pending';
             }),
           ),
         ],
@@ -445,17 +453,85 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
 
   Widget _buildOrderQueue() => Column(
     children: [
-      _buildStatRow(),
-      _buildTabBar(),
-      Expanded(
-        child: _tab == 0
-            ? _buildAvailableList()
-            : _tab == 1
-            ? _buildInboundPickups()
-            : _buildMyDeliveries(),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+        child: PartnerWorkflowStageSummary(
+          title: _serviceGroup == 0
+              ? 'Tailoring delivery progress'
+              : 'Other delivery progress',
+          selectedStage: _deliveryStage,
+          stages: [
+            PartnerWorkflowStage(
+              key: 'pending',
+              label: 'Pending / offered',
+              count: _groupAvailable.length,
+              icon: Icons.inbox_outlined,
+              color: const Color(0xFF9C27B0),
+            ),
+            PartnerWorkflowStage(
+              key: 'partnerPickup',
+              label: 'Collect from Tailor',
+              count: _groupAvailable
+                  .where(
+                    (order) =>
+                        order.usesProductionAssignment &&
+                        order.outboundHandoverStatus == 'assigned',
+                  )
+                  .length,
+              icon: Icons.inventory_2_outlined,
+              color: const Color(0xFF00BCD4),
+            ),
+            PartnerWorkflowStage(
+              key: 'inbound',
+              label: 'Collect from Customer',
+              count: _groupInboundPickups.length,
+              icon: Icons.shopping_bag_outlined,
+              color: const Color(0xFF795548),
+            ),
+            PartnerWorkflowStage(
+              key: 'onRoute',
+              label: 'Accepted · delivering',
+              count: _groupMine
+                  .where((order) => order.status == OrderStatus.outForDelivery)
+                  .length,
+              icon: Icons.local_shipping_outlined,
+              color: const Color(0xFF2196F3),
+            ),
+            PartnerWorkflowStage(
+              key: 'delivered',
+              label: 'Delivered',
+              count: _groupMine
+                  .where((order) => order.status == OrderStatus.delivered)
+                  .length,
+              icon: Icons.task_alt_rounded,
+              color: AppColors.success,
+            ),
+          ],
+          onStageSelected: _selectDeliveryStage,
+        ),
       ),
+      switch (_deliveryStage) {
+        'inbound' => _buildInboundPickups(),
+        'onRoute' => _buildMyDeliveries(),
+        'delivered' => _buildMyDeliveries(),
+        _ => _buildAvailableList(),
+      },
     ],
   );
+
+  void _selectDeliveryStage(String stage) {
+    setState(() {
+      _deliveryStage = stage;
+      switch (stage) {
+        case 'onRoute':
+          _myDeliveryFilter = 'active';
+          break;
+        case 'delivered':
+          _myDeliveryFilter = 'delivered';
+          break;
+      }
+    });
+  }
 
   Widget _buildGarmentCareDeliveries() {
     final accountId = _deliveryAccountId;
@@ -471,19 +547,21 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
         ),
       );
     }
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
+    return Padding(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-      children: [
-        const Text(
-          'Customer returns assigned to you will appear here. Accept the task, follow the handover steps and confirm delivery with the Customer PIN.',
-        ),
-        const SizedBox(height: 12),
-        GarmentCareDeliveryWorkSection(
-          accountId: accountId,
-          profileId: profileId,
-        ),
-      ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Customer returns assigned to you will appear here. Accept the task, follow the handover steps and confirm delivery with the Customer PIN.',
+          ),
+          const SizedBox(height: 12),
+          GarmentCareDeliveryWorkSection(
+            accountId: accountId,
+            profileId: profileId,
+          ),
+        ],
+      ),
     );
   }
 
@@ -491,29 +569,31 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
     if (_groupAvailable.isEmpty &&
         _groupInboundPickups.isEmpty &&
         _groupMine.isEmpty) {
-      return ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
+      return Padding(
         padding: const EdgeInsets.all(24),
-        children: [
-          const SizedBox(height: 30),
-          const Icon(
-            Icons.widgets_outlined,
-            size: 54,
-            color: AppColors.textHint,
-          ),
-          const SizedBox(height: 14),
-          Text(
-            'Other SuiSakhi deliveries',
-            textAlign: TextAlign.center,
-            style: AppTextStyles.headlineMedium,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Quick Care, brand, rental, event and marketplace delivery tasks assigned to you will appear here.',
-            textAlign: TextAlign.center,
-            style: AppTextStyles.bodyMedium,
-          ),
-        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 30),
+            const Icon(
+              Icons.widgets_outlined,
+              size: 54,
+              color: AppColors.textHint,
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Other SuiSakhi deliveries',
+              textAlign: TextAlign.center,
+              style: AppTextStyles.headlineMedium,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Quick Care, brand, rental, event and marketplace delivery tasks assigned to you will appear here.',
+              textAlign: TextAlign.center,
+              style: AppTextStyles.bodyMedium,
+            ),
+          ],
+        ),
       );
     }
     return _buildOrderQueue();
@@ -645,68 +725,15 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
     );
   }
 
-  Widget _buildStatRow() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-      child: Row(
-        children: [
-          _StatCard(
-            label: 'Available',
-            value: '${_groupAvailable.length}',
-            color: const Color(0xFF9C27B0),
-            icon: Icons.inventory_2_rounded,
-          ),
-          const SizedBox(width: 10),
-          _StatCard(
-            label: 'Inbound pickup',
-            value: '${_groupInboundPickups.length}',
-            color: const Color(0xFF00BCD4),
-            icon: Icons.inventory_2_outlined,
-          ),
-          const SizedBox(width: 10),
-          _StatCard(
-            label: 'Earnings',
-            value: '₹${_earnings.toInt()}',
-            color: const Color(0xFF4CAF50),
-            icon: Icons.currency_rupee_rounded,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTabBar() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            _TabBtn(
-              label: 'Available (${_groupAvailable.length})',
-              selected: _tab == 0,
-              onTap: () => setState(() => _tab = 0),
-            ),
-            const SizedBox(width: 8),
-            _TabBtn(
-              label: 'Inbound pickup (${_groupInboundPickups.length})',
-              selected: _tab == 1,
-              onTap: () => setState(() => _tab = 1),
-            ),
-            const SizedBox(width: 8),
-            _TabBtn(
-              label: 'My Deliveries',
-              selected: _tab == 2,
-              onTap: () => setState(() => _tab = 2),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildAvailableList() {
-    final orders = _groupAvailable;
+    final orders = _groupAvailable
+        .where(
+          (order) =>
+              _deliveryStage != 'partnerPickup' ||
+              (order.usesProductionAssignment &&
+                  order.outboundHandoverStatus == 'assigned'),
+        )
+        .toList(growable: false);
     if (orders.isEmpty) {
       return Center(
         child: Column(
@@ -729,24 +756,34 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
         ),
       );
     }
-    return ListView.builder(
+    return Padding(
       padding: const EdgeInsets.all(20),
-      itemCount: orders.length,
-      itemBuilder: (_, i) => _DeliveryCard(
-        order: orders[i],
-        actionLabel: 'Accept Delivery',
-        actionColor: const Color(0xFF00BCD4),
-        onAction: () => _acceptDelivery(orders[i]),
-        onDecline: orders[i].usesProductionAssignment
-            ? () => _declineAssignedTask(orders[i], 'declineOutbound')
-            : null,
-        onAiBrief: () => _showDeliveryAiBrief(context, orders[i]),
+      child: Column(
+        children: [
+          for (final order in orders)
+            _DeliveryCard(
+              order: order,
+              actionLabel: 'Accept Delivery',
+              actionColor: const Color(0xFF00BCD4),
+              onAction: () => _acceptDelivery(order),
+              onDecline: order.usesProductionAssignment
+                  ? () => _declineAssignedTask(order, 'declineOutbound')
+                  : null,
+              onAiBrief: () => _showDeliveryAiBrief(context, order),
+            ),
+        ],
       ),
     );
   }
 
   Widget _buildMyDeliveries() {
-    final orders = _groupMine;
+    final orders = _groupMine
+        .where(
+          (order) => _myDeliveryFilter == 'delivered'
+              ? order.status == OrderStatus.delivered
+              : order.status == OrderStatus.outForDelivery,
+        )
+        .toList(growable: false);
     if (orders.isEmpty) {
       return Center(
         child: Column(
@@ -758,30 +795,37 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
               color: AppColors.textHint,
             ),
             const SizedBox(height: 16),
-            Text('No deliveries yet', style: AppTextStyles.headlineMedium),
+            Text(
+              _myDeliveryFilter == 'delivered'
+                  ? 'No delivered orders yet'
+                  : 'No accepted deliveries in progress',
+              style: AppTextStyles.headlineMedium,
+              textAlign: TextAlign.center,
+            ),
           ],
         ),
       );
     }
-    return ListView.builder(
+    return Padding(
       padding: const EdgeInsets.all(20),
-      itemCount: orders.length,
-      itemBuilder: (_, i) {
-        final o = orders[i];
-        return _DeliveryCard(
-          order: o,
-          actionLabel: o.status == OrderStatus.outForDelivery
-              ? 'Mark Delivered'
-              : 'Delivered ✓',
-          actionColor: o.status == OrderStatus.outForDelivery
-              ? const Color(0xFF4CAF50)
-              : AppColors.textHint,
-          onAction: o.status == OrderStatus.outForDelivery
-              ? () => _markDelivered(o)
-              : null,
-          onAiBrief: () => _showDeliveryAiBrief(context, o),
-        );
-      },
+      child: Column(
+        children: [
+          for (final order in orders)
+            _DeliveryCard(
+              order: order,
+              actionLabel: order.status == OrderStatus.outForDelivery
+                  ? 'Mark Delivered'
+                  : 'Delivered ✓',
+              actionColor: order.status == OrderStatus.outForDelivery
+                  ? const Color(0xFF4CAF50)
+                  : AppColors.textHint,
+              onAction: order.status == OrderStatus.outForDelivery
+                  ? () => _markDelivered(order)
+                  : null,
+              onAiBrief: () => _showDeliveryAiBrief(context, order),
+            ),
+        ],
+      ),
     );
   }
 
@@ -812,24 +856,55 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
         ),
       );
     }
-    return ListView.builder(
+    return Padding(
       padding: const EdgeInsets.all(20),
-      itemCount: orders.length,
-      itemBuilder: (_, i) => _DeliveryCard(
-        order: orders[i],
-        actionLabel: 'Confirm pickup from customer',
-        actionColor: const Color(0xFF00BCD4),
-        onAction: () => _confirmInboundPickup(orders[i]),
-        onDecline: () => _declineAssignedTask(orders[i], 'declineInbound'),
-        onAiBrief: () => _showDeliveryAiBrief(context, orders[i]),
+      child: Column(
+        children: [
+          for (final order in orders)
+            Builder(
+              builder: (context) {
+                final accountId = _deliveryAccountId?.trim() ?? '';
+                final isAssignedMeasurementPartner =
+                    order.usesProductionAssignment &&
+                    accountId.isNotEmpty &&
+                    order.measurementPartnerAccountId?.trim() == accountId;
+                final measurementAccepted = const {
+                  'accepted',
+                  'appointment_scheduled',
+                  'partner_completed',
+                  'completed',
+                }.contains(order.measurementStatus);
+                final canConfirmPickup =
+                    !isAssignedMeasurementPartner || measurementAccepted;
+                return _DeliveryCard(
+                  order: order,
+                  actionLabel: 'Confirm pickup from customer',
+                  actionColor: const Color(0xFF00BCD4),
+                  onAction: canConfirmPickup
+                      ? () => _confirmInboundPickup(order)
+                      : null,
+                  actionHint: canConfirmPickup
+                      ? null
+                      : 'Accept the measurement request in Measurement workspace before confirming pickup.',
+                  onDecline: () =>
+                      _declineAssignedTask(order, 'declineInbound'),
+                  onAiBrief: () => _showDeliveryAiBrief(context, order),
+                );
+              },
+            ),
+        ],
       ),
     );
   }
 
   Future<void> _confirmInboundPickup(DressOrder order) async {
     try {
-      final accountId = _deliveryAccountId;
-      final profileId = _deliveryProfileId;
+      final accountId = order.usesProductionAssignment
+          ? order.inboundPickupPartnerAccountId
+          : _deliveryAccountId;
+      final profileId = order.usesProductionAssignment
+          ? order.inboundPickupPartnerProfileId
+          : _deliveryProfileId;
       if (accountId == null || profileId == null) {
         throw StateError(
           'An active, approved Delivery Partner profile is required.',
@@ -878,8 +953,17 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
   }
 
   Future<void> _declineAssignedTask(DressOrder order, String action) async {
-    final accountId = _deliveryAccountId;
-    final profileId = _deliveryProfileId;
+    final inbound = action == 'declineInbound';
+    final accountId = order.usesProductionAssignment
+        ? inbound
+              ? order.inboundPickupPartnerAccountId
+              : order.outboundHandoverPartnerAccountId
+        : _deliveryAccountId;
+    final profileId = order.usesProductionAssignment
+        ? inbound
+              ? order.inboundPickupPartnerProfileId
+              : order.outboundHandoverPartnerProfileId
+        : _deliveryProfileId;
     if (accountId == null || profileId == null) return;
     try {
       await OrderLifecycleService.advanceDeliveryOrder(
@@ -915,11 +999,10 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
 
   Future<void> _acceptDelivery(DressOrder order) async {
     final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
-    final myEmail = AppState.instance.profile?.email ?? '';
     try {
       if (order.usesProductionAssignment) {
-        final accountId = _deliveryAccountId;
-        final profileId = _deliveryProfileId;
+        final accountId = order.outboundHandoverPartnerAccountId;
+        final profileId = order.outboundHandoverPartnerProfileId;
         if (accountId == null || profileId == null) {
           throw StateError(
             'An active, approved Delivery Partner profile is required.',
@@ -959,13 +1042,8 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
       }
       return;
     }
-    // Increment total deliveries count
-    if (myEmail.isNotEmpty) {
-      await FirebaseFirestore.instance
-          .collection('subscriptions')
-          .doc(myEmail.toLowerCase())
-          .update({'totalDeliveries': FieldValue.increment(1)});
-    }
+    // Order transitions are server-owned. A second, unrelated subscription
+    // write can make a successful acceptance look like it failed.
     _loadData();
   }
 
@@ -987,8 +1065,8 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
     }
     try {
       if (order.usesProductionAssignment) {
-        final accountId = _deliveryAccountId;
-        final profileId = _deliveryProfileId;
+        final accountId = order.deliveryPartnerAccountId;
+        final profileId = order.deliveryPartnerProfileId;
         if (accountId == null || profileId == null) {
           throw StateError(
             'An active, approved Delivery Partner profile is required.',
@@ -1035,54 +1113,6 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
         ),
       );
     }
-  }
-}
-
-class _StatCard extends StatelessWidget {
-  final String label;
-  final String value;
-  final Color color;
-  final IconData icon;
-  const _StatCard({
-    required this.label,
-    required this.value,
-    required this.color,
-    required this.icon,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.cardShadow,
-              blurRadius: 6,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, color: color, size: 20),
-            const SizedBox(height: 6),
-            Text(
-              value,
-              style: AppTextStyles.displayMedium.copyWith(
-                color: color,
-                fontSize: 20,
-              ),
-            ),
-            Text(label, style: AppTextStyles.bodySmall),
-          ],
-        ),
-      ),
-    );
   }
 }
 
@@ -1180,6 +1210,7 @@ class _DeliveryCard extends StatelessWidget {
   final String actionLabel;
   final Color actionColor;
   final VoidCallback? onAction;
+  final String? actionHint;
   final VoidCallback? onDecline;
   final VoidCallback onAiBrief;
 
@@ -1188,12 +1219,33 @@ class _DeliveryCard extends StatelessWidget {
     required this.actionLabel,
     required this.actionColor,
     this.onAction,
+    this.actionHint,
     this.onDecline,
     required this.onAiBrief,
   });
 
+  Widget _locationRow(String label, String address) => Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Icon(
+          Icons.location_on_rounded,
+          size: 16,
+          color: AppColors.textHint,
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text('$label · $address', style: AppTextStyles.bodySmall),
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
+    final orderDate = order.orderDate.toLocal();
+    final acceptedAt = order.outboundHandoverAcceptedAt?.toLocal();
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(16),
@@ -1240,6 +1292,19 @@ class _DeliveryCard extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
+                    Text(
+                      'Order date · ${MaterialLocalizations.of(context).formatMediumDate(orderDate)}',
+                      style: AppTextStyles.bodySmall.copyWith(
+                        color: AppColors.textHint,
+                      ),
+                    ),
+                    if (acceptedAt != null)
+                      Text(
+                        'Accepted · ${MaterialLocalizations.of(context).formatMediumDate(acceptedAt)} · ${TimeOfDay.fromDateTime(acceptedAt).format(context)}',
+                        style: AppTextStyles.bodySmall.copyWith(
+                          color: AppColors.textHint,
+                        ),
+                      ),
                     OrderTrackingTag.button(context, order.orderTrackingId),
                     Text(
                       '₹${order.price.toInt()}',
@@ -1279,25 +1344,29 @@ class _DeliveryCard extends StatelessWidget {
                 ? 1
                 : 0,
           ),
+          if (order.usesProductionAssignment &&
+              [
+                'assigned',
+                'in_transit',
+              ].contains(order.outboundHandoverStatus)) ...[
+            const SizedBox(height: 10),
+            _locationRow(
+              'Pickup from ${order.outboundPickupPartnerName ?? order.assignedTailorName ?? 'Tailor'}',
+              order.outboundPickupAddress?.isNotEmpty == true
+                  ? order.outboundPickupAddress!
+                  : 'Workshop address unavailable',
+            ),
+          ],
           if (order.deliveryAddress != null &&
               order.deliveryAddress!.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(
-                  Icons.location_on_rounded,
-                  size: 16,
-                  color: AppColors.textHint,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    order.deliveryAddress!,
-                    style: AppTextStyles.bodySmall,
-                  ),
-                ),
-              ],
+            const SizedBox(height: 8),
+            _locationRow(
+              order.inboundPickupStatus == 'assigned'
+                  ? 'Collect from Customer'
+                  : order.usesProductionAssignment
+                  ? 'Deliver to Customer'
+                  : 'Customer address',
+              order.deliveryAddress!,
             ),
           ],
           if (order.usesProductionAssignment &&
@@ -1344,6 +1413,16 @@ class _DeliveryCard extends StatelessWidget {
               ),
             ),
           ),
+          if (actionHint != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              actionHint!,
+              style: AppTextStyles.bodySmall.copyWith(
+                color: AppColors.textHint,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
           if (onDecline != null)
             Align(
               alignment: Alignment.centerRight,

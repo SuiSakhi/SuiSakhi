@@ -11,10 +11,10 @@ service firebase.storage {
       return signedIn()
         && firestore.get(
           /databases/(default)/documents/config/admin
-        ).data.adminUids is list
+        ).data.get('adminUids', null) is list
         && request.auth.uid in firestore.get(
           /databases/(default)/documents/config/admin
-        ).data.adminUids;
+        ).data.get('adminUids', []);
     }
 
     function isConfiguredSupportAgent() {
@@ -22,17 +22,102 @@ service firebase.storage {
         && (
           firestore.get(
             /databases/(default)/documents/config/support
-          ).data.supportUids is list
+          ).data.get('supportUids', null) is list
           && request.auth.uid in firestore.get(
             /databases/(default)/documents/config/support
-          ).data.supportUids
-          || request.auth.token.phone_number is string
+          ).data.get('supportUids', [])
+          || request.auth.token.get('phone_number', null) is string
           && firestore.get(
             /databases/(default)/documents/config/support
-          ).data.supportPhones is list
-          && request.auth.token.phone_number in firestore.get(
+          ).data.get('supportPhones', null) is list
+          && request.auth.token.get('phone_number', null) in firestore.get(
             /databases/(default)/documents/config/support
-          ).data.supportPhones
+          ).data.get('supportPhones', [])
+        );
+    }
+
+    function isCoreTailoringOrder(order) {
+      return order.get('orderModuleType', null) == 'coreTailoring'
+        || order.get('assignmentVersion', null) == 'v1';
+    }
+
+    function isCurrentPartnerAccount(accountId) {
+      return signedIn()
+        && accountId is string
+        && request.auth.token.get('phone_number', null) is string
+        && firestore.exists(
+          /databases/(default)/documents/accounts/$(accountId)
+        )
+        && firestore.get(
+          /databases/(default)/documents/accounts/$(accountId)
+        ).data.mobileE164 == request.auth.token.get('phone_number', null);
+    }
+
+    function isCurrentTailoringOffer(orderId) {
+      let statePath = /databases/(default)/documents/order_assignment_state/$(orderId);
+      return firestore.exists(statePath)
+        && firestore.get(statePath).data.get('status', null) == 'offered'
+        && firestore.get(statePath).data.get('activeCandidate', null) is map
+        && isCurrentPartnerAccount(
+          firestore.get(statePath).data.activeCandidate.get('accountId', null)
+        );
+    }
+
+    function canReadCoreTailoringOrderPhoto(orderId) {
+      let order = firestore.get(
+        /databases/(default)/documents/orders/$(orderId)
+      ).data;
+      return order.get('customerId', null) == request.auth.uid
+        || isConfiguredAdmin()
+        || isConfiguredSupportAgent()
+        || isCurrentPartnerAccount(order.get('assignedTailorAccountId', null))
+        || isCurrentPartnerAccount(order.get('measurementPartnerAccountId', null))
+        || isCurrentPartnerAccount(order.get('inboundPickupPartnerAccountId', null))
+        || isCurrentPartnerAccount(order.get('outboundHandoverPartnerAccountId', null))
+        || isCurrentPartnerAccount(order.get('deliveryPartnerAccountId', null))
+        || isCurrentTailoringOffer(orderId);
+    }
+
+    // RELEASE BLOCKER: this cross-service expression can read the parent order,
+    // staff config documents, and one or more account documents. Cloud Storage
+    // permits at most two distinct Firestore documents per rule evaluation.
+    // Keep this rule emulator-only until replaced with a bounded authorization
+    // projection or server-issued short-lived media URLs for operations staff.
+    function canReadOrderPickupPhoto(orderId) {
+      let orderPath = /databases/(default)/documents/orders/$(orderId);
+      let order = firestore.get(orderPath).data;
+      return signedIn()
+        && firestore.exists(orderPath)
+        && (
+          order.get('customerId', null) == request.auth.uid
+          || order.get('customerUid', null) == request.auth.uid
+          || isConfiguredAdmin()
+          || isConfiguredSupportAgent()
+          || isCurrentPartnerAccount(order.get('assignedTailorAccountId', null))
+          || isCurrentPartnerAccount(order.get('measurementPartnerAccountId', null))
+          || isCurrentPartnerAccount(order.get('inboundPickupPartnerAccountId', null))
+          || isCurrentPartnerAccount(order.get('outboundHandoverPartnerAccountId', null))
+          || isCurrentPartnerAccount(order.get('deliveryPartnerAccountId', null))
+          || isCurrentPartnerAccount(order.get('assignedPartnerAccountId', null))
+          || isCurrentPartnerAccount(order.get('quickCareAssignedPartnerAccountId', null))
+          || isCurrentPartnerAccount(order.get('assignedQuickCarePartnerAccountId', null))
+          || isCurrentPartnerAccount(order.get('quickCarePartnerAccountId', null))
+          || isCurrentTailoringOffer(orderId)
+        );
+    }
+
+    function canUploadOrderPickupPhoto(orderId, userId) {
+      let orderPath = /databases/(default)/documents/orders/$(orderId);
+      return signedIn()
+        && request.auth.uid == userId
+        && firestore.exists(orderPath)
+        && isCoreTailoringOrder(firestore.get(orderPath).data)
+        && (
+          isCurrentPartnerAccount(firestore.get(orderPath).data.get('assignedTailorAccountId', null))
+          || isCurrentPartnerAccount(firestore.get(orderPath).data.get('measurementPartnerAccountId', null))
+          || isCurrentPartnerAccount(firestore.get(orderPath).data.get('inboundPickupPartnerAccountId', null))
+          || isCurrentPartnerAccount(firestore.get(orderPath).data.get('outboundHandoverPartnerAccountId', null))
+          || isCurrentPartnerAccount(firestore.get(orderPath).data.get('deliveryPartnerAccountId', null))
         );
     }
 
@@ -40,30 +125,30 @@ service firebase.storage {
       let order = firestore.get(
         /databases/(default)/documents/orders/$(orderId)
       ).data;
-      let accountId = order.quickCareAssignedPartnerAccountId;
-      let profileId = order.quickCareAssignedPartnerProfileId;
+      let accountId = order.get('quickCareAssignedPartnerAccountId', null);
+      let profileId = order.get('quickCareAssignedPartnerProfileId', null);
       let profile = firestore.get(
         /databases/(default)/documents/accounts/$(accountId)/profiles/$(profileId)
       ).data;
       return signedIn()
         && request.auth.uid == userId
-        && request.auth.token.phone_number is string
+        && request.auth.token.get('phone_number', null) is string
         && request.resource.metadata.partnerUid == request.auth.uid
-        && order.orderModuleType == 'quickFix'
-        && order.quickCareWorkflowStatus in [
+        && order.get('orderModuleType', null) == 'quickFix'
+        && order.get('quickCareWorkflowStatus', null) in [
           'accepted', 'inProgress', 'paused', 'awaitingCustomerApproval'
         ]
         && accountId is string
         && profileId is string
-        && profile.accountId == accountId
-        && profile.mobileE164 == request.auth.token.phone_number
-        && profile.role == 'partner'
-        && profile.partnerType == 'doorstepServices'
-        && profile.status == 'active'
-        && profile.operationalStatus == 'active'
-        && profile.activationStatus == 'active'
-        && profile.approvalStatus == 'approved'
-        && profile.kycStatus == 'verified';
+        && profile.get('accountId', null) == accountId
+        && profile.get('mobileE164', null) == request.auth.token.get('phone_number', null)
+        && profile.get('role', null) == 'partner'
+        && profile.get('partnerType', null) == 'doorstepServices'
+        && profile.get('status', null) == 'active'
+        && profile.get('operationalStatus', null) == 'active'
+        && profile.get('activationStatus', null) == 'active'
+        && profile.get('approvalStatus', null) == 'approved'
+        && profile.get('kycStatus', null) == 'verified';
     }
 
     function canReadQuickCareEvidence(orderId, userId) {
@@ -72,7 +157,7 @@ service firebase.storage {
       ).data;
       return signedIn()
         && (
-          order.customerId == request.auth.uid
+          order.get('customerId', null) == request.auth.uid
           || resource.metadata.partnerUid == request.auth.uid
           || isConfiguredAdmin()
           || isConfiguredSupportAgent()
@@ -81,10 +166,10 @@ service firebase.storage {
 
     function isApprovedFashionStorePartner(accountId, profileId) {
       return signedIn()
-        && request.auth.token.phone_number is string
+        && request.auth.token.get('phone_number', null) is string
         && firestore.get(
           /databases/(default)/documents/accounts/$(accountId)
-        ).data.mobileE164 == request.auth.token.phone_number
+        ).data.mobileE164 == request.auth.token.get('phone_number', null)
         && firestore.get(
           /databases/(default)/documents/accounts/$(accountId)
             /profiles/$(profileId)
@@ -131,7 +216,7 @@ service firebase.storage {
     // partner access to those files with a single profile document read.
     function isLegacyFashionStoreProfileOwner(accountId, profileId) {
       return signedIn()
-        && request.auth.token.phone_number is string
+        && request.auth.token.get('phone_number', null) is string
         && firestore.get(
           /databases/(default)/documents/accounts/$(accountId)
             /profiles/$(profileId)
@@ -139,7 +224,7 @@ service firebase.storage {
         && firestore.get(
           /databases/(default)/documents/accounts/$(accountId)
             /profiles/$(profileId)
-        ).data.mobileE164 == request.auth.token.phone_number
+        ).data.mobileE164 == request.auth.token.get('phone_number', null)
         && firestore.get(
           /databases/(default)/documents/accounts/$(accountId)
             /profiles/$(profileId)
@@ -203,31 +288,44 @@ service firebase.storage {
         );
     }
 
+    // RELEASE BLOCKER: assigned/active-offer reads can consult the parent order,
+    // staff config, assignment state, user, and account documents. Cloud Storage
+    // permits at most two distinct Firestore documents per rule evaluation.
+    // Do not deploy this customer-fabric rule until its reads are bounded.
     function canReadCustomerFabric(userId, scopeType, scopeId) {
       return signedIn()
         && (
           request.auth.uid == userId
           || isConfiguredAdmin()
+          || (scopeType == 'orders' && isConfiguredSupportAgent())
           || (
             scopeType == 'orders'
             && firestore.get(
               /databases/(default)/documents/orders/$(scopeId)
-            ).data.customerId == userId
+            ).data.get('customerId', null) == userId
+            && request.auth.uid == userId
           )
           || (
             scopeType == 'orders'
             && firestore.get(
               /databases/(default)/documents/orders/$(scopeId)
-            ).data.assignedTailorAccountId == firestore.get(
+            ).data.get('assignedTailorAccountId', null) == firestore.get(
               /databases/(default)/documents/users/$(request.auth.uid)
-            ).data.accountId
+            ).data.get('accountId', null)
             && firestore.get(
               /databases/(default)/documents/orders/$(scopeId)
-            ).data.assignedTailorProfileId == firestore.get(
+            ).data.get('customerId', null) == userId
+            && firestore.get(
+              /databases/(default)/documents/orders/$(scopeId)
+            ).data.get('assignedTailorProfileId', null) == firestore.get(
               /databases/(default)/documents/users/$(request.auth.uid)
-            ).data.activeProfileId
+            ).data.get('activeProfileId', null)
           )
-      );
+          || (
+            scopeType == 'orders'
+            && isCurrentOfferedTailorForOrder(scopeId, userId)
+          )
+        );
     }
 
     function isAssignedTailorForOrder(orderId) {
@@ -237,24 +335,39 @@ service firebase.storage {
       let user = firestore.get(
         /databases/(default)/documents/users/$(request.auth.uid)
       ).data;
-      return order.assignedTailorAccountId is string
-        && order.assignedTailorProfileId is string
-        && user.accountId == order.assignedTailorAccountId
-        && user.activeProfileId == order.assignedTailorProfileId;
+      return order.get('assignedTailorAccountId', null) is string
+        && order.get('assignedTailorProfileId', null) is string
+        && user.get('accountId', null) == order.get('assignedTailorAccountId', null)
+        && user.get('activeProfileId', null) == order.get('assignedTailorProfileId', null);
+    }
+
+    function isCurrentOfferedTailorForOrder(orderId, customerUid) {
+      let statePath = /databases/(default)/documents/order_assignment_state/$(orderId);
+      let userPath = /databases/(default)/documents/users/$(request.auth.uid);
+      return signedIn()
+        && firestore.exists(statePath)
+        && firestore.exists(userPath)
+        && firestore.get(statePath).data.get('customerUid', null) == customerUid
+        && firestore.get(statePath).data.get('status', null) == 'offered'
+        && firestore.get(statePath).data.get('activeCandidate', null) is map
+        && firestore.get(statePath).data.get('activeCandidate', {}).get('accountId', null)
+          == firestore.get(userPath).data.get('accountId', null)
+        && firestore.get(statePath).data.get('activeCandidate', {}).get('profileId', null)
+          == firestore.get(userPath).data.get('activeProfileId', null);
     }
 
     function canReadOrderInstructionMedia(orderId, customerUid) {
+      let access = firestore.get(
+        /databases/(default)/documents/order_instruction_media_access/$(orderId)
+      ).data;
+      let supportPhone = request.auth.token.get('phone_number', null);
       return signedIn()
+        && access.get('customerUid', null) == customerUid
         && (
-          request.auth.uid == customerUid
-          || isConfiguredAdmin()
-          || isConfiguredSupportAgent()
-          || (
-            firestore.get(
-              /databases/(default)/documents/orders/$(orderId)
-            ).data.customerId == customerUid
-            && isAssignedTailorForOrder(orderId)
-          )
+          request.auth.uid == access.get('tailorUid', null)
+          || request.auth.uid in access.get('adminUids', [])
+          || request.auth.uid in access.get('supportUids', [])
+          || (supportPhone is string && supportPhone in access.get('supportPhones', []))
         );
     }
 
@@ -326,11 +439,13 @@ service firebase.storage {
       allow read: if request.auth != null
           && (
             request.auth.uid == userId
-            || isConfiguredAdmin()
-            || isConfiguredSupportAgent()
             || (
               scopeType == 'orders'
               && canReadOrderInstructionMedia(scopeId, userId)
+            )
+            || (
+              scopeType == 'drafts'
+              && (isConfiguredAdmin() || isConfiguredSupportAgent())
             )
           );
       allow create: if request.auth != null
@@ -360,9 +475,8 @@ service firebase.storage {
     // Pickup evidence is immutable once uploaded and names its uploader so
     // the trusted handover callable can verify the attachment before saving it.
     match /order_pickup_photos/{orderId}/{userId}/{fileName} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null
-          && request.auth.uid == userId
+      allow read: if canReadOrderPickupPhoto(orderId);
+      allow create: if canUploadOrderPickupPhoto(orderId, userId)
           && request.resource.size > 0
           && request.resource.size <= 10 * 1024 * 1024
           && request.resource.contentType.matches('image/.*');
@@ -374,8 +488,8 @@ service firebase.storage {
       let shipment = firestore.get(
         /databases/(default)/documents/garment_care_shipments/$(shipmentId)
       ).data;
-      let accountId = shipment.toPartnerAccountId;
-      let profileId = shipment.toPartnerProfileId;
+      let accountId = shipment.get('toPartnerAccountId', null);
+      let profileId = shipment.get('toPartnerProfileId', null);
       let account = firestore.get(
         /databases/(default)/documents/accounts/$(accountId)
       ).data;
@@ -384,15 +498,15 @@ service firebase.storage {
       // authenticated phone while keeping the rule to two Firestore reads.
       return signedIn()
         && request.auth.uid == userId
-        && request.auth.token.phone_number is string
+        && request.auth.token.get('phone_number', null) is string
         && request.resource.metadata.partnerUid == request.auth.uid
-        && shipment.orderId == orderId
-        && shipment.shipmentType == 'customer_pickup'
-        && shipment.status == 'assigned'
-        && garmentId in shipment.garmentIds
+        && shipment.get('orderId', null) == orderId
+        && shipment.get('shipmentType', null) == 'customer_pickup'
+        && shipment.get('status', null) == 'assigned'
+        && garmentId in shipment.get('garmentIds', [])
         && accountId is string
         && profileId is string
-        && account.mobileE164 == request.auth.token.phone_number;
+        && account.mobileE164 == request.auth.token.get('phone_number', null);
     }
 
     function canReadGarmentCareEvidence(orderId, userId) {
@@ -402,7 +516,7 @@ service firebase.storage {
           || isConfiguredAdmin()
           || firestore.get(
             /databases/(default)/documents/garment_care_orders/$(orderId)
-          ).data.customerUid == request.auth.uid
+          ).data.get('customerUid', null) == request.auth.uid
         );
     }
 
@@ -410,19 +524,19 @@ service firebase.storage {
       let job = firestore.get(
         /databases/(default)/documents/garment_care_service_jobs/$(jobId)
       ).data;
-      let accountId = job.assignedPartnerAccountId;
+      let accountId = job.get('assignedPartnerAccountId', null);
       return signedIn()
         && request.auth.uid == userId
-        && request.auth.token.phone_number is string
+        && request.auth.token.get('phone_number', null) is string
         && request.resource.metadata.partnerUid == request.auth.uid
-        && job.orderId == orderId
-        && job.garmentId == garmentId
-        && job.status == 'inspectionPending'
+        && job.get('orderId', null) == orderId
+        && job.get('garmentId', null) == garmentId
+        && job.get('status', null) == 'inspectionPending'
         && accountId is string
-        && job.assignedPartnerProfileId is string
+        && job.get('assignedPartnerProfileId', null) is string
         && firestore.get(
           /databases/(default)/documents/accounts/$(accountId)
-        ).data.mobileE164 == request.auth.token.phone_number;
+        ).data.mobileE164 == request.auth.token.get('phone_number', null);
     }
 
     // Private pickup condition evidence. Upload is limited to the assigned Partner.

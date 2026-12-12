@@ -265,6 +265,7 @@ exports.setTailorAvailability = functions.https.onCall(async (data, context) => 
   const accountId = String((data && data.accountId) || "").trim();
   const profileId = String((data && data.profileId) || "").trim();
   const partnerType = String((data && data.partnerType) || "tailor").trim();
+  const availabilityType = String((data && data.availabilityType) || "").trim();
   const available = data && data.available;
   const partnerTypeLabels = {
     tailor: "Tailor",
@@ -282,6 +283,16 @@ exports.setTailorAvailability = functions.https.onCall(async (data, context) => 
     throw new functions.https.HttpsError(
       "invalid-argument",
       "A Partner account, profile, and availability choice are required.",
+    );
+  }
+  if (
+    availabilityType &&
+    (partnerType !== "measurementPartner" ||
+      !["measurement", "delivery"].includes(availabilityType))
+  ) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "Only Measurement Partners can update Measurement or Pickup and Delivery availability.",
     );
   }
 
@@ -333,13 +344,27 @@ exports.setTailorAvailability = functions.https.onCall(async (data, context) => 
   }
 
   const availabilityStatus = available ? "available" : "unavailable";
+  const measurementDelivery =
+    partnerType === "measurementPartner" && availabilityType === "delivery";
   const updates = {
-    availabilityStatus,
-    availabilityUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    availabilityUpdatedByUid: context.auth.uid,
-    [`partnerData.extensions.${partnerType}.operational.availableForOrders`]: available,
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   };
+  if (measurementDelivery) {
+    updates.measurementDeliveryAvailabilityStatus = availabilityStatus;
+    updates.measurementDeliveryAvailabilityUpdatedAt =
+      admin.firestore.FieldValue.serverTimestamp();
+    updates.measurementDeliveryAvailabilityUpdatedByUid = context.auth.uid;
+    updates[
+      "partnerData.extensions.measurementPartner.operational.deliveryAvailableForOrders"
+    ] = available;
+  } else {
+    updates.availabilityStatus = availabilityStatus;
+    updates.availabilityUpdatedAt = admin.firestore.FieldValue.serverTimestamp();
+    updates.availabilityUpdatedByUid = context.auth.uid;
+    updates[
+      `partnerData.extensions.${partnerType}.operational.availableForOrders`
+    ] = available;
+  }
   if (partnerType === "deliveryPartner") {
     updates.garmentCareDeliveryAvailable = available;
     updates.garmentCareDeliveryAvailabilityUpdatedAt =
@@ -366,11 +391,18 @@ exports.setTailorAvailability = functions.https.onCall(async (data, context) => 
         "Choose valid working days and hours.",
       );
     }
-    updates[`partnerData.extensions.${partnerType}.operational.availabilitySlots`] = slots;
+    const slotsField = measurementDelivery
+      ? "deliveryAvailabilitySlots"
+      : "availabilitySlots";
+    updates[
+      `partnerData.extensions.${partnerType}.operational.${slotsField}`
+    ] = slots;
   }
   await profileRef.update(updates);
 
-  return { availabilityStatus };
+  return measurementDelivery
+    ? { deliveryAvailabilityStatus: availabilityStatus }
+    : { availabilityStatus };
 });
 
 /**
@@ -391,7 +423,6 @@ exports.setDeliveryPartnerAvailability = functions.https.onCall(async (data, con
       "A Delivery Partner account, profile, and availability choice are required.",
     );
   }
-
   const accountRef = admin.firestore().collection("accounts").doc(accountId);
   const profileRef = accountRef.collection("profiles").doc(profileId);
   const [accountSnap, profileSnap] = await Promise.all([
@@ -471,10 +502,17 @@ exports.setMeasurementPartnerAvailability = functions.https.onCall(async (data, 
   const accountId = String((data && data.accountId) || "").trim();
   const profileId = String((data && data.profileId) || "").trim();
   const available = data && data.available;
+  const availabilityType = String((data && data.availabilityType) || "measurement").trim();
   if (!accountId || !profileId || typeof available !== "boolean") {
     throw new functions.https.HttpsError(
       "invalid-argument",
       "A Partner account, profile, and availability choice are required.",
+    );
+  }
+  if (!["measurement", "delivery"].includes(availabilityType)) {
+    throw new functions.https.HttpsError(
+      "invalid-argument",
+      "Choose Measurement or Pickup and Delivery availability.",
     );
   }
   const accountRef = admin.firestore().collection("accounts").doc(accountId);
@@ -511,12 +549,17 @@ exports.setMeasurementPartnerAvailability = functions.https.onCall(async (data, 
       "Only an approved, active, verified Measurement Partner can accept work.",
     );
   }
-  const updates = {
-    availabilityStatus: available ? "available" : "unavailable",
-    availabilityUpdatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    availabilityUpdatedByUid: context.auth.uid,
-    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-  };
+  const updates = {updatedAt: admin.firestore.FieldValue.serverTimestamp()};
+  if (availabilityType === "measurement") {
+    updates.availabilityStatus = available ? "available" : "unavailable";
+    updates.availabilityUpdatedAt = admin.firestore.FieldValue.serverTimestamp();
+    updates.availabilityUpdatedByUid = context.auth.uid;
+  } else {
+    updates.measurementDeliveryAvailabilityStatus = available ? "available" : "unavailable";
+    updates.measurementDeliveryAvailabilityUpdatedAt = admin.firestore.FieldValue.serverTimestamp();
+    updates.measurementDeliveryAvailabilityUpdatedByUid = context.auth.uid;
+    updates["partnerData.extensions.measurementPartner.operational.deliveryAvailableForOrders"] = available;
+  }
   if (Array.isArray(data.availabilitySlots)) {
     const days = new Set([
       "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
@@ -537,10 +580,13 @@ exports.setMeasurementPartnerAvailability = functions.https.onCall(async (data, 
         "Choose valid working days and hours.",
       );
     }
-    updates["partnerData.extensions.measurementPartner.operational.availabilitySlots"] = slots;
+    const slotsField = availabilityType === "delivery" ? "deliveryAvailabilitySlots" : "availabilitySlots";
+    updates[`partnerData.extensions.measurementPartner.operational.${slotsField}`] = slots;
   }
   await profileRef.update(updates);
-  return { availabilityStatus: available ? "available" : "unavailable" };
+  return availabilityType === "delivery"
+    ? {deliveryAvailabilityStatus: available ? "available" : "unavailable"}
+    : {availabilityStatus: available ? "available" : "unavailable"};
 });
 
 // Production core-tailoring assignment lives separately from the legacy
@@ -549,6 +595,9 @@ exports.setMeasurementPartnerAvailability = functions.https.onCall(async (data, 
 const orderAssignment = require("./order_assignment");
 exports.onCoreTailoringOrderCreated = orderAssignment.onCoreTailoringOrderCreated;
 exports.onTailorAvailabilityChanged = orderAssignment.onTailorAvailabilityChanged;
+exports.onTailoringOrderMediaAccessChanged = orderAssignment.onTailoringOrderMediaAccessChanged;
+exports.onTailoringAssignmentMediaAccessChanged = orderAssignment.onTailoringAssignmentMediaAccessChanged;
+exports.onTailoringMediaOperatorConfigChanged = orderAssignment.onTailoringMediaOperatorConfigChanged;
 exports.respondToTailorOrderOffer = orderAssignment.respondToTailorOrderOffer;
 exports.declineAcceptedTailorOrder = orderAssignment.declineAcceptedTailorOrder;
 exports.completeSandboxOrderAdvance = orderAssignment.completeSandboxOrderAdvance;
@@ -556,15 +605,23 @@ exports.cancelCoreTailoringOrder = orderAssignment.cancelCoreTailoringOrder;
 exports.cancelQuickCareOrder = orderAssignment.cancelQuickCareOrder;
 exports.ensureCustomerOrderTrackingId = orderAssignment.ensureCustomerOrderTrackingId;
 exports.waiveOrderCancellationFee = orderAssignment.waiveOrderCancellationFee;
+exports.adjustOrderCancellationFee = orderAssignment.adjustOrderCancellationFee;
 exports.completeSandboxOrderBalance = orderAssignment.completeSandboxOrderBalance;
 exports.advanceProductionTailorOrderStatus = orderAssignment.advanceProductionTailorOrderStatus;
+exports.saveTailoringOrderInstruction = orderAssignment.saveTailoringOrderInstruction;
+exports.acknowledgeTailoringOrderInstruction = orderAssignment.acknowledgeTailoringOrderInstruction;
+exports.getTailoringOrderInstructionMediaUrl = orderAssignment.getTailoringOrderInstructionMediaUrl;
+exports.getTailoringInstructionAudioUrl = orderAssignment.getTailoringInstructionAudioUrl;
 exports.saveTailorFabricRequirementReview = orderAssignment.saveTailorFabricRequirementReview;
 exports.confirmCustomerFabricShortfall = orderAssignment.confirmCustomerFabricShortfall;
 exports.confirmTailorProductionTask = orderAssignment.confirmTailorProductionTask;
 exports.getMeasurementPartnerCandidates = orderAssignment.getMeasurementPartnerCandidates;
+exports.getAdminMeasurementPartnerCandidates = orderAssignment.getAdminMeasurementPartnerCandidates;
+exports.assignAdminMeasurementPartner = orderAssignment.assignAdminMeasurementPartner;
 exports.saveTailorMeasurementPlan = orderAssignment.saveTailorMeasurementPlan;
 exports.getMeasurementPartnerAssignments = orderAssignment.getMeasurementPartnerAssignments;
 exports.setMeasurementPartnerAppointment = orderAssignment.setMeasurementPartnerAppointment;
+exports.rejectMeasurementPartnerOrder = orderAssignment.rejectMeasurementPartnerOrder;
 exports.scheduleVideoMeasurementAppointment = orderAssignment.scheduleVideoMeasurementAppointment;
 exports.scheduleCustomerFabricConsultation = orderAssignment.scheduleCustomerFabricConsultation;
 exports.submitMeasurementPartnerMeasurements = orderAssignment.submitMeasurementPartnerMeasurements;

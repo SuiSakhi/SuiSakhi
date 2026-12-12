@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
+import '../../core/order_sorting.dart';
 import '../../models/dress.dart';
 import '../../models/prd_catalog.dart';
 import '../../core/app_state.dart';
@@ -18,6 +19,7 @@ import '../../widgets/orders/garment_record_qr_dialog.dart';
 import '../../widgets/orders/pickup_photo_attachment_button.dart';
 import '../../widgets/orders/order_design_references.dart';
 import '../../widgets/orders/order_instruction_media_links.dart';
+import '../../widgets/orders/tailoring_instruction_thread.dart';
 
 String _normalizeQuickCareWorkflow(String? value) => (value ?? '')
     .replaceAllMapped(
@@ -317,8 +319,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
       }
       if (mounted) {
         setState(() {
-          _orders = snap.docs.map((d) => _orderFromDoc(d)).toList()
-            ..sort((a, b) => b.orderDate.compareTo(a.orderDate));
+          final documents = [...snap.docs]
+            ..sort((a, b) => compareOrderMapsNewestFirst(a.data(), b.data()));
+          _orders = documents.map((d) => _orderFromDoc(d)).toList();
           _loading = false;
         });
       }
@@ -765,16 +768,13 @@ class _OrdersScreenState extends State<OrdersScreen> {
       final contacts =
           await OrderLifecycleService.getCustomerOrderPartnerContacts(order.id);
       if (!mounted) return;
-      final tailorPhone = (contacts['tailorPhone'] ?? '').toString().trim();
-      final measurementPhone = (contacts['measurementPartnerPhone'] ?? '')
-          .toString()
-          .trim();
-      final pickupPhone = (contacts['pickupPartnerPhone'] ?? '')
-          .toString()
-          .trim();
-      final deliveryPhone = (contacts['deliveryPartnerPhone'] ?? '')
-          .toString()
-          .trim();
+      final tailorAssigned = contacts['tailorAssigned'] == true;
+      final measurementAssigned =
+          contacts['measurementPartnerAssigned'] == true;
+      final pickupAssigned = contacts['pickupPartnerAssigned'] == true;
+      final pickupIsMeasurementPartner =
+          contacts['pickupIsMeasurementPartner'] == true;
+      final deliveryAssigned = contacts['deliveryPartnerAssigned'] == true;
       await showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -786,29 +786,24 @@ class _OrdersScreenState extends State<OrdersScreen> {
               children: [
                 _PartnerContactRow(
                   label: 'SuiSakhi Tailor Partner',
-                  phone: tailorPhone,
-                  note: 'for stitching communication',
+                  assigned: tailorAssigned,
                 ),
                 const SizedBox(height: 16),
                 _PartnerContactRow(
                   label: 'SuiSakhi Measurement Partner',
-                  phone: measurementPhone,
-                  note: 'for measurement communication',
+                  assigned: measurementAssigned,
                 ),
-                if (pickupPhone.isNotEmpty &&
-                    pickupPhone != measurementPhone) ...[
+                if (pickupAssigned && !pickupIsMeasurementPartner) ...[
                   const SizedBox(height: 16),
                   _PartnerContactRow(
                     label: 'SuiSakhi Pickup Partner',
-                    phone: pickupPhone,
-                    note: 'for collecting the garment from you',
+                    assigned: true,
                   ),
                 ],
                 const SizedBox(height: 16),
                 _PartnerContactRow(
                   label: 'SuiSakhi Delivery Partner',
-                  phone: deliveryPhone,
-                  note: 'for returning the finished garment to you',
+                  assigned: deliveryAssigned,
                 ),
               ],
             ),
@@ -1551,8 +1546,8 @@ Future<void> _showSampleOrderInvoice(
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 8),
-              row('Invoice reference', invoiceNumber),
-              row('Order ID', order.orderTrackingId ?? order.id),
+              row('Invoice No.', invoiceNumber),
+              row('Order No.', order.orderTrackingId ?? order.id),
               row('Issue date', issueDate),
               const Divider(height: 24),
               Text('Bill to', style: AppTextStyles.titleMedium),
@@ -1885,6 +1880,11 @@ class _OrderCard extends StatelessWidget {
           else
             _buildOrderForInfo(order),
 
+          if (_hasScheduledHomeVisit(order)) ...[
+            const SizedBox(height: 10),
+            _buildMeasurementPickupHighlight(context, order),
+          ],
+
           if (order.orderModuleType == OrderModuleType.quickFix) ...[
             const SizedBox(height: 10),
             _quickCarePartnerUpdates(context, onQuickCareCancel),
@@ -1940,6 +1940,27 @@ class _OrderCard extends StatelessWidget {
                         color: AppColors.textHint,
                       ),
                     ),
+                  if (order.usesProductionAssignment &&
+                      order.tailorAdditionalAmount > 0) ...[
+                    Text(
+                      'Initial estimate · ₹${(order.tailorBasePrice ?? (order.price - order.tailorAdditionalAmount)).toStringAsFixed(0)}',
+                      style: AppTextStyles.bodySmall,
+                    ),
+                    Text(
+                      'Additional work · +₹${order.tailorAdditionalAmount.toStringAsFixed(0)}',
+                      style: AppTextStyles.bodySmall.copyWith(
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if ((order.tailorAdditionalRemarks ?? '').trim().isNotEmpty)
+                      Text(
+                        order.tailorAdditionalRemarks!.trim(),
+                        style: AppTextStyles.bodySmall.copyWith(
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                  ],
                 ],
               ),
             ],
@@ -1984,6 +2005,11 @@ class _OrderCard extends StatelessWidget {
               ),
             ],
             OrderInstructionMediaLinks(media: order.instructionMedia),
+            TailoringInstructionThread(
+              orderId: order.id,
+              orderStatus: order.status.name,
+              customerView: true,
+            ),
             if (order.customerFabricPreviewAssets.isNotEmpty ||
                 (order.designImageUrl ?? '').isNotEmpty)
               Padding(
@@ -2365,7 +2391,12 @@ class _OrderCard extends StatelessWidget {
     final status = order.assignmentStatus;
     final String message;
     if (order.status == OrderStatus.cancelled) {
-      message = order.cancellationFeeAmount > 0
+      message = order.cancelledBy == 'measurementPartner'
+          ? 'A SuiSakhi Measurement Partner reported that the material is not sufficient for stitching. No cancellation fee applies. '
+                '${order.cancellationRefundDue > 0 ? 'Your ₹${order.cancellationRefundDue.toStringAsFixed(0)} refund is with Helpdesk for processing.' : 'Helpdesk has been notified.'}'
+                '${(order.measurementPartnerRejectionNote ?? '').trim().isEmpty ? '' : ' Partner note: ${order.measurementPartnerRejectionNote!.trim()}'}'
+                '${order.materialReturnStatus == 'pending' ? ' Helpdesk will coordinate the return of your material.' : ''}'
+          : order.cancellationFeeAmount > 0
           ? 'Order cancelled. Fee: ₹${order.cancellationFeeAmount.toStringAsFixed(0)} · refund due: ₹${order.cancellationRefundDue.toStringAsFixed(0)}.'
           : 'Order cancelled. No cancellation fee was charged.';
     } else if (order.status == OrderStatus.delivered) {
@@ -2395,51 +2426,55 @@ class _OrderCard extends StatelessWidget {
       final expectedReadyAt = order.expectedReadyAt;
       if (expectedReadyAt == null) {
         message =
-            'A Tailor has accepted your request. The expected completion date is being confirmed. Please wait before paying.$deadlineText';
+            'A SuiSakhi Tailor Partner has accepted your request. The expected completion date is being confirmed. Please wait before paying.$deadlineText';
       } else {
         final etaText = MaterialLocalizations.of(
           context,
         ).formatMediumDate(expectedReadyAt.toLocal());
         message =
-            'A Tailor has accepted your request. Expected completion: $etaText. Pay the 50% advance by the decision deadline shown to finalize.$deadlineText';
+            'A SuiSakhi Tailor Partner has accepted your request. Expected completion: $etaText. Pay the 50% advance by the decision deadline shown to finalize.$deadlineText';
       }
     } else if (status == 'finalized') {
       final eta = order.expectedReadyAt == null
           ? ''
           : ' Expected completion: ${MaterialLocalizations.of(context).formatMediumDate(order.expectedReadyAt!.toLocal())}.';
-      final measurementMessage = _measurementPlanMessage(context);
       final pickupMessage = switch (order.inboundPickupStatus) {
         'assigned' => switch (order.inboundPickupPartnerType) {
           'tailor' =>
-            'Your Tailor is assigned for pickup; collection is still pending.',
+            'Your SuiSakhi Tailor Partner is assigned for pickup; collection is still pending.',
           'measurementPartner' =>
-            'Your Measurement Partner is assigned for pickup; collection is still pending.',
-          _ => 'A Delivery Partner is assigned; collection is still pending.',
+            'Your SuiSakhi Measurement Partner is assigned for pickup; collection is still pending.',
+          _ =>
+            'A SuiSakhi Delivery Partner is assigned; collection is still pending.',
         },
         'collectedFromCustomer' =>
-          'Pickup completed: your item has been collected and is on the way to the Tailor.',
+          'Pickup completed: your item has been collected and is on the way to the SuiSakhi Tailor Partner.',
         'receivedAtTailor' =>
-          'Pickup completed: your item has reached the Tailor.',
+          'Pickup completed: your item has reached the SuiSakhi Tailor Partner.',
         _ => 'Pickup is being arranged.',
       };
-      message = 'Advance paid. $measurementMessage $pickupMessage$eta';
+      final homeVisitAlreadyHighlighted = _hasScheduledHomeVisit(order);
+      final measurementMessage = homeVisitAlreadyHighlighted
+          ? ''
+          : '${_measurementPlanMessage(context)} ';
+      message = 'Advance paid. $measurementMessage$pickupMessage$eta';
     } else if (status == 'queued_for_dispatch') {
       final reason = order.adminQueueReason;
       if (reason == 'no_tailor_in_coverage') {
         message =
-            'Your order is pending Tailor assignment. Our team is reviewing coverage for your delivery PIN.';
+            'Your order is pending SuiSakhi Tailor Partner assignment. Our team is reviewing coverage for your delivery PIN.';
       } else {
         message =
-            'Your order is received and pending assignment. We will send it to a PIN-matched Tailor when one is online.';
+            'Your order is received and pending assignment. We will send it to a PIN-matched SuiSakhi Tailor Partner when one is online.';
       }
     } else if (status == 'needs_admin_follow_up') {
       message = 'Our SuiSakhi team will help continue this request.';
     } else if (status == 'offered') {
       message =
-          'Your request has been sent to a Tailor. We are waiting for their response.';
+          'Your request has been sent to a SuiSakhi Tailor Partner. We are waiting for their response.';
     } else {
       message =
-          'Your request is received. We are finding a Tailor for your delivery area.';
+          'Your request is received. We are finding a SuiSakhi Tailor Partner for your delivery area.';
     }
     return Container(
       width: double.infinity,
@@ -2496,32 +2531,162 @@ class _OrderCard extends StatelessWidget {
 
   String _measurementPlanMessage(BuildContext context) {
     if (order.measurementStatus == 'partner_completed') {
-      return 'Your Measurement Partner completed the measurement visit. Your Tailor is reviewing the measurements and will confirm the final fit.';
+      return 'Your SuiSakhi Measurement Partner completed the measurement visit. Your SuiSakhi Tailor Partner is reviewing the measurements and will confirm the final fit.';
     }
     if (order.measurementStatus == 'completed') {
-      return 'Your Tailor confirmed the final measurements.';
+      return 'Your SuiSakhi Tailor Partner confirmed the final measurements.';
     }
     final date = order.measurementAppointmentAt?.toLocal();
     final appointment = date == null
         ? ''
-        : ' ${MaterialLocalizations.of(context).formatMediumDate(date)} at ${TimeOfDay.fromDateTime(date).format(context)}.';
+        : order.measurementMethod == 'video_appointment'
+        ? ' ${MaterialLocalizations.of(context).formatMediumDate(date)} at ${TimeOfDay.fromDateTime(date).format(context)}.'
+        : ' ${MaterialLocalizations.of(context).formatMediumDate(date)} · ${_measurementWindowLabel(date, order.measurementAppointmentWindow)}.';
     return switch (order.measurementMethod) {
       'tailor_home_visit' =>
-        'Your Tailor arranged a home measurement visit.$appointment',
+        'Your SuiSakhi Tailor Partner arranged a home measurement visit.$appointment',
       'measurement_partner_home_visit' =>
         date == null
-            ? 'A Measurement Partner has been assigned and will arrange a home visit slot.'
-            : 'Your Measurement Partner scheduled a home visit.$appointment',
+            ? 'A SuiSakhi Measurement Partner has been assigned and will arrange a home visit slot.'
+            : 'Your SuiSakhi Measurement Partner scheduled a home visit.$appointment',
       'previous_measurement' =>
         'Your previous measurements will be used as a starting point.',
       'old_garment_reference' =>
         'Please keep the reference dress ready for measurement.',
       'video_appointment' =>
         date == null
-            ? 'A Measurement Partner has been assigned and will arrange a video measurement slot.'
+            ? 'A SuiSakhi Measurement Partner has been assigned and will arrange a video measurement slot.'
             : 'Your video measurement appointment is arranged.$appointment',
       _ => 'Measurement will be arranged.',
     };
+  }
+
+  bool _hasScheduledHomeVisit(DressOrder order) =>
+      order.usesProductionAssignment &&
+      order.assignmentStatus == 'finalized' &&
+      order.measurementStatus == 'appointment_scheduled' &&
+      order.measurementAppointmentAt != null &&
+      const [
+        'measurement_partner_home_visit',
+        'tailor_home_visit',
+      ].contains(order.measurementMethod) &&
+      order.status != OrderStatus.cancelled;
+
+  String _measurementWindowLabel(
+    DateTime date,
+    String? window,
+  ) => switch (window) {
+    'morning_9_1' => '9:00 AM–1:00 PM',
+    'evening_4_7' => '4:00 PM–7:00 PM',
+    // Older orders stored the exact time; map it to the matching broad window.
+    _ => date.hour < 14 ? '9:00 AM–1:00 PM' : '4:00 PM–7:00 PM',
+  };
+
+  Widget _buildMeasurementPickupHighlight(
+    BuildContext context,
+    DressOrder order,
+  ) {
+    final appointment = order.measurementAppointmentAt!.toLocal();
+    final pickupStatus = switch (order.inboundPickupStatus) {
+      'assigned' => switch (order.inboundPickupPartnerType) {
+        'measurementPartner' =>
+          'Pickup assigned to your SuiSakhi Measurement Partner',
+        'tailor' => 'Pickup assigned to your SuiSakhi Tailor Partner',
+        _ => 'Pickup assigned to a SuiSakhi Delivery Partner',
+      },
+      'collectedFromCustomer' =>
+        'Fabric collected and on its way to the SuiSakhi Tailor Partner',
+      'receivedAtTailor' => 'Fabric received by the SuiSakhi Tailor Partner',
+      'awaiting_assignment' => 'Pickup partner assignment is in progress',
+      _ => 'Pickup status will appear here as it is updated',
+    };
+    final pickupEventAt = switch (order.inboundPickupStatus) {
+      'assigned' => order.inboundPickupAssignedAt,
+      'collectedFromCustomer' => order.inboundPickupCollectedAt,
+      'receivedAtTailor' => order.inboundPickupReceivedAt,
+      _ => null,
+    }?.toLocal();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.primary.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.42)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.event_available_rounded, color: AppColors.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Measurement visit & fabric pickup',
+                  style: AppTextStyles.titleMedium.copyWith(
+                    color: AppColors.primary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            MaterialLocalizations.of(context).formatMediumDate(appointment),
+            style: AppTextStyles.titleMedium.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Text(
+              'Arrival window · ${_measurementWindowLabel(appointment, order.measurementAppointmentWindow)}',
+              style: AppTextStyles.bodySmall.copyWith(
+                color: AppColors.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'The Partner may arrive any time within this window.',
+            style: AppTextStyles.bodySmall.copyWith(
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const Divider(height: 18),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.local_shipping_outlined,
+                size: 18,
+                color: AppColors.primary,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  pickupEventAt == null
+                      ? pickupStatus
+                      : '$pickupStatus · ${_formatTimelineTime(context, pickupEventAt)}',
+                  style: AppTextStyles.bodySmall.copyWith(
+                    color: AppColors.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildOrderForInfo(DressOrder order) {
@@ -2572,24 +2737,10 @@ class _OrderCard extends StatelessWidget {
                         (item['previewUrl']?.toString() ?? '').isNotEmpty),
               )
               .toList();
-      final name =
-          (data['quickCareAssignedPartnerName'] ??
-                  data['assignedPartnerName'] ??
-                  data['quickCarePartnerName'] ??
-                  '')
-              .toString()
-              .trim();
-      final phone =
-          (data['quickCareAssignedPartnerPhone'] ??
-                  data['assignedPartnerContactPhone'] ??
-                  data['quickCarePartnerPhone'] ??
-                  '')
-              .toString()
-              .trim();
       final assignmentStatus =
           (data['quickCareAssignmentStatus'] ??
                   data['partnerAssignmentStatus'] ??
-                  (name.isNotEmpty ? 'assigned' : 'searching'))
+                  'searching')
               .toString()
               .trim()
               .toLowerCase();
@@ -2657,13 +2808,11 @@ class _OrderCard extends StatelessWidget {
       final paymentDue = !verifiedPayment
           ? finalAmount
           : (finalAmount - amountPaid).clamp(0, double.infinity);
-      final assigned =
-          name.isNotEmpty ||
-          const {
-            'assigned',
-            'accepted',
-            'partneraccepted',
-          }.contains(assignmentStatus.replaceAll('_', ''));
+      final assigned = const {
+        'assigned',
+        'accepted',
+        'partneraccepted',
+      }.contains(assignmentStatus.replaceAll('_', ''));
       final accepted = const {
         'accepted',
         'partneraccepted',
@@ -2672,17 +2821,17 @@ class _OrderCard extends StatelessWidget {
           ? 'Payment needed'
           : assigned
           ? accepted
-                ? 'Partner accepted your request'
-                : 'Partner assigned'
+                ? 'SuiSakhi Quick Care Partner accepted your request'
+                : 'SuiSakhi Quick Care Partner assigned'
           : assignmentStatus == 'declined' || assignmentStatus == 'reassigning'
           ? 'Finding another service partner'
           : 'Partner assignment pending';
       final subtitle = workflowStatus == 'accepted'
-          ? 'Next action: share the last four digits of your registered mobile so your Partner can start.'
+          ? 'Next action: share the last four digits of your registered mobile so your SuiSakhi Quick Care Partner can start.'
           : workflowStatus == 'inProgress'
-          ? 'Your Partner is working on the service. We’ll let you know when payment is due.'
+          ? 'Your SuiSakhi Quick Care Partner is working on the service. We’ll let you know when payment is due.'
           : workflowStatus == 'paused'
-          ? 'The service is paused. Your Partner will update you before resuming.'
+          ? 'The service is paused. Your SuiSakhi Quick Care Partner will update you before resuming.'
           : needsCustomerPayment
           ? 'Next action: pay ₹${paymentDue.toStringAsFixed(0)} securely in the app. The booking closes after payment is verified.'
           : workflowStatus == 'completed'
@@ -2690,8 +2839,8 @@ class _OrderCard extends StatelessWidget {
           : workflowStatus == 'awaitingCustomerApproval'
           ? 'Next action: approve or decline your Partner’s quote below.'
           : assigned
-          ? 'Service and booking updates will appear here.'
-          : 'We’ll show your assigned Quick Care partner and service updates here.';
+          ? 'Service and booking updates from your SuiSakhi Quick Care Partner will appear here.'
+          : 'We’ll show your SuiSakhi Quick Care Partner and service updates here.';
 
       return Container(
         padding: const EdgeInsets.all(11),
@@ -2736,29 +2885,15 @@ class _OrderCard extends StatelessWidget {
                 color: AppColors.textSecondary,
               ),
             ),
-            if (name.isNotEmpty) ...[
+            if (assigned) ...[
               const SizedBox(height: 7),
               Text(
-                name,
+                'SuiSakhi Quick Care Partner',
                 style: AppTextStyles.bodyMedium.copyWith(
                   fontWeight: FontWeight.w700,
                 ),
               ),
             ],
-            if (phone.isNotEmpty)
-              InkWell(
-                onTap: () => launchUrl(Uri(scheme: 'tel', path: phone)),
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    phone,
-                    style: AppTextStyles.bodySmall.copyWith(
-                      color: AppColors.primary,
-                      decoration: TextDecoration.underline,
-                    ),
-                  ),
-                ),
-              ),
             if (photoEvidence.isNotEmpty) ...[
               const SizedBox(height: 10),
               ExpansionTile(
@@ -3289,11 +3424,16 @@ class _OrderCard extends StatelessWidget {
           ('Return handover started', order.outboundHandoverAcceptedAt),
           ('Delivered', order.deliveredAt),
         ])
-          if (milestone.$2 != null)
+          if (milestone.$2 != null &&
+              !(milestone.$1 == 'Measurement appointment' &&
+                  _hasScheduledHomeVisit(order)))
             Padding(
               padding: const EdgeInsets.only(top: 3),
               child: Text(
-                '${milestone.$1} · ${_formatTimelineTime(context, milestone.$2!)}',
+                milestone.$1 == 'Measurement appointment' &&
+                        order.measurementMethod != 'video_appointment'
+                    ? '${milestone.$1} · ${MaterialLocalizations.of(context).formatMediumDate(milestone.$2!.toLocal())} · ${_measurementWindowLabel(milestone.$2!.toLocal(), order.measurementAppointmentWindow)}'
+                    : '${milestone.$1} · ${_formatTimelineTime(context, milestone.$2!)}',
                 style: AppTextStyles.bodySmall.copyWith(
                   color: AppColors.textSecondary,
                 ),
@@ -3420,32 +3560,10 @@ class _QuickCareCustomerPhoto extends StatelessWidget {
 }
 
 class _PartnerContactRow extends StatelessWidget {
-  const _PartnerContactRow({
-    required this.label,
-    required this.phone,
-    this.note,
-  });
+  const _PartnerContactRow({required this.label, required this.assigned});
 
   final String label;
-  final String phone;
-  final String? note;
-
-  Future<void> _call(BuildContext context) async {
-    try {
-      final launched = await launchUrl(Uri(scheme: 'tel', path: phone));
-      if (!launched && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open the phone app.')),
-        );
-      }
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open the phone app.')),
-        );
-      }
-    }
-  }
+  final bool assigned;
 
   @override
   Widget build(BuildContext context) {
@@ -3453,21 +3571,19 @@ class _PartnerContactRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label, style: AppTextStyles.labelMedium),
-        if (note?.isNotEmpty == true)
-          Text(note!, style: AppTextStyles.bodySmall),
         Row(
           children: [
             Expanded(
-              child: SelectableText(
-                phone.isEmpty ? 'Not assigned yet' : phone,
-                style: AppTextStyles.bodyMedium,
+              child: Text(
+                assigned
+                    ? 'Contact number protected · reach SuiSakhi Helpdesk for assistance'
+                    : 'Not assigned yet',
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.textSecondary,
+                ),
               ),
             ),
-            IconButton(
-              tooltip: 'Call $label',
-              onPressed: phone.isEmpty ? null : () => _call(context),
-              icon: const Icon(Icons.call_outlined),
-            ),
+            if (assigned) const Icon(Icons.privacy_tip_outlined, size: 18),
           ],
         ),
       ],

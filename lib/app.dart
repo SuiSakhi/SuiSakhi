@@ -513,11 +513,14 @@ final _router = GoRouter(
       builder: (ctx, state) => HelpdeskOrderExplorerScreen(
         initialOrderType: state.uri.queryParameters['type'] ?? 'all',
         initialStatusCategory: state.uri.queryParameters['status'] ?? 'all',
+        initialOrderId: state.uri.queryParameters['orderId'],
       ),
     ),
     GoRoute(
       path: '/owner/order-routing',
-      builder: (ctx, state) => const OwnerOrderRoutingScreen(),
+      builder: (ctx, state) => OwnerOrderRoutingScreen(
+        initialOrderId: state.uri.queryParameters['orderId'],
+      ),
     ),
     GoRoute(
       path: '/owner/customer-home',

@@ -7,12 +7,36 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/garment_measurement_catalog.dart';
+import '../../core/partner_task_visibility.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../services/partner_workspace_service.dart';
 import '../../widgets/orders/delivery_pin_dialog.dart';
 import '../../widgets/orders/optional_pickup_photo_dialog.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_availability_card.dart';
+import '../../widgets/partner/partner_workflow_stage_summary.dart';
+
+bool _measurementAppointmentIsUpcoming(Map<String, dynamic> order) {
+  final appointment = DateTime.tryParse(
+    (order['measurementAppointmentAt'] ?? '').toString(),
+  )?.toLocal();
+  if (appointment == null) return false;
+  if (order['measurementMethod'] == 'video_appointment') {
+    return appointment.isAfter(DateTime.now());
+  }
+  final window = order['measurementAppointmentWindow']?.toString();
+  final endHour = switch (window) {
+    'morning_9_1' => 13,
+    'evening_4_7' => 19,
+    _ => appointment.hour < 14 ? 13 : 19,
+  };
+  return DateTime(
+    appointment.year,
+    appointment.month,
+    appointment.day,
+    endHour,
+  ).isAfter(DateTime.now());
+}
 
 class MeasurementPartnerAssignmentsScreen extends StatefulWidget {
   const MeasurementPartnerAssignmentsScreen({
@@ -43,6 +67,9 @@ class _MeasurementPartnerAssignmentsScreenState
   bool _availabilitySaving = false;
   String? _availabilityError;
   List<AvailabilitySlot> _availabilitySlots = const [];
+  bool _deliveryAvailableForOrders = false;
+  bool _deliveryAvailabilitySaving = false;
+  List<AvailabilitySlot> _deliveryAvailabilitySlots = const [];
 
   @override
   void initState() {
@@ -75,6 +102,18 @@ class _MeasurementPartnerAssignmentsScreenState
           data['activationStatus'] == 'active' &&
           data['approvalStatus'] == 'approved' &&
           data['kycStatus'] == 'verified';
+      final partnerData = data['partnerData'] is Map
+          ? Map<String, dynamic>.from(data['partnerData'] as Map)
+          : const <String, dynamic>{};
+      final extensions = partnerData['extensions'] is Map
+          ? Map<String, dynamic>.from(partnerData['extensions'] as Map)
+          : const <String, dynamic>{};
+      final measurementDetails = extensions['measurementPartner'] is Map
+          ? Map<String, dynamic>.from(extensions['measurementPartner'] as Map)
+          : const <String, dynamic>{};
+      final operational = measurementDetails['operational'] is Map
+          ? Map<String, dynamic>.from(measurementDetails['operational'] as Map)
+          : const <String, dynamic>{};
       if (!mounted) return;
       setState(() {
         _availabilityReady = activeAndApproved;
@@ -83,6 +122,15 @@ class _MeasurementPartnerAssignmentsScreenState
         _availabilitySlots = readPartnerAvailabilitySlots(
           data,
           extensionKey: 'measurementPartner',
+        );
+        _deliveryAvailableForOrders =
+            activeAndApproved &&
+            (data['measurementDeliveryAvailabilityStatus'] == 'available' ||
+                operational['deliveryAvailableForOrders'] == true);
+        _deliveryAvailabilitySlots = readPartnerAvailabilitySlots(
+          data,
+          extensionKey: 'measurementPartner',
+          slotsField: 'deliveryAvailabilitySlots',
         );
         _availabilityLoaded = true;
         _availabilityError = null;
@@ -111,11 +159,20 @@ class _MeasurementPartnerAssignmentsScreenState
 
   Future<void> _saveAvailability(
     bool available,
-    List<AvailabilitySlot> slots,
-  ) async {
-    if (_availabilitySaving || (available && !_availabilityReady)) return;
+    List<AvailabilitySlot> slots, {
+    bool forDelivery = false,
+  }) async {
+    if (_availabilitySaving ||
+        _deliveryAvailabilitySaving ||
+        (available && !_availabilityReady)) {
+      return;
+    }
     setState(() {
-      _availabilitySaving = true;
+      if (forDelivery) {
+        _deliveryAvailabilitySaving = true;
+      } else {
+        _availabilitySaving = true;
+      }
       _availabilityError = null;
     });
     try {
@@ -125,18 +182,31 @@ class _MeasurementPartnerAssignmentsScreenState
             'accountId': widget.accountId,
             'profileId': widget.profileId,
             'partnerType': 'measurementPartner',
+            'availabilityType': forDelivery ? 'delivery' : 'measurement',
             'available': available,
             'availabilitySlots': slots,
           });
       if (!mounted) return;
       setState(() {
-        _availableForOrders = available;
-        _availabilitySlots = slots;
-        _availabilitySaving = false;
+        if (forDelivery) {
+          _deliveryAvailableForOrders = available;
+          _deliveryAvailabilitySlots = slots;
+          _deliveryAvailabilitySaving = false;
+        } else {
+          _availableForOrders = available;
+          _availabilitySlots = slots;
+          _availabilitySaving = false;
+        }
       });
     } on FirebaseFunctionsException catch (error) {
       if (!mounted) return;
-      setState(() => _availabilitySaving = false);
+      setState(() {
+        if (forDelivery) {
+          _deliveryAvailabilitySaving = false;
+        } else {
+          _availabilitySaving = false;
+        }
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(error.message ?? 'Could not update availability.'),
@@ -144,7 +214,13 @@ class _MeasurementPartnerAssignmentsScreenState
       );
     } catch (_) {
       if (!mounted) return;
-      setState(() => _availabilitySaving = false);
+      setState(() {
+        if (forDelivery) {
+          _deliveryAvailabilitySaving = false;
+        } else {
+          _availabilitySaving = false;
+        }
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Could not update availability. Please retry.'),
@@ -155,6 +231,7 @@ class _MeasurementPartnerAssignmentsScreenState
 
   Widget _availabilityControl() => PartnerAvailabilityCard(
     title: 'Measurement availability',
+    compact: true,
     available: _availableForOrders,
     loaded: _availabilityLoaded,
     saving: _availabilitySaving,
@@ -170,6 +247,42 @@ class _MeasurementPartnerAssignmentsScreenState
     onEditHours: _editAvailabilityHours,
   );
 
+  Future<void> _editDeliveryAvailabilityHours() async {
+    final slots = await showPartnerAvailabilityHoursDialog(
+      context,
+      title: 'Pickup and delivery working hours',
+      initialSlots: _deliveryAvailabilitySlots,
+    );
+    if (slots == null) return;
+    await _saveAvailability(
+      _deliveryAvailableForOrders,
+      slots,
+      forDelivery: true,
+    );
+  }
+
+  Widget _deliveryAvailabilityControl() => PartnerAvailabilityCard(
+    title: 'Pickup and delivery availability',
+    compact: true,
+    available: _deliveryAvailableForOrders,
+    loaded: _availabilityLoaded,
+    saving: _deliveryAvailabilitySaving,
+    enabled: _availabilityReady,
+    slots: _deliveryAvailabilitySlots,
+    error:
+        _availabilityError ??
+        (_availabilityLoaded && !_availabilityReady
+            ? 'An approved, active Measurement Partner profile is required.'
+            : null),
+    onRetry: _loadAvailability,
+    onAvailabilityChanged: (available) => _saveAvailability(
+      available,
+      _deliveryAvailabilitySlots,
+      forDelivery: true,
+    ),
+    onEditHours: _editDeliveryAvailabilityHours,
+  );
+
   void _reload() {
     _assignmentsFuture = OrderLifecycleService.getMeasurementPartnerAssignments(
       accountId: widget.accountId,
@@ -181,15 +294,6 @@ class _MeasurementPartnerAssignmentsScreenState
     setState(_reload);
     await _assignmentsFuture;
   }
-
-  Widget _measurementCategoryChip(String value, String label) => Padding(
-    padding: const EdgeInsets.only(right: 2),
-    child: ChoiceChip(
-      selected: _orderCategory == value,
-      onSelected: (_) => setState(() => _orderCategory = value),
-      label: Text(label),
-    ),
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -259,7 +363,82 @@ class _MeasurementPartnerAssignmentsScreenState
                 physics: const AlwaysScrollableScrollPhysics(),
                 children: [
                   _availabilityControl(),
-                  const SizedBox(height: 48),
+                  const SizedBox(height: 8),
+                  _deliveryAvailabilityControl(),
+                  const SizedBox(height: 10),
+                  PartnerWorkflowStageSummary(
+                    title: 'Measurement and service progress',
+                    compact: true,
+                    selectedStage: _orderCategory,
+                    stages: const [
+                      PartnerWorkflowStage(
+                        key: 'active',
+                        label: 'All active work',
+                        count: 0,
+                        icon: Icons.dashboard_outlined,
+                        color: AppColors.primary,
+                      ),
+                      PartnerWorkflowStage(
+                        key: 'offered',
+                        label: 'Offered',
+                        count: 0,
+                        icon: Icons.mark_email_unread_outlined,
+                        color: AppColors.warning,
+                      ),
+                      PartnerWorkflowStage(
+                        key: 'accepted',
+                        label: 'Accepted · to schedule',
+                        count: 0,
+                        icon: Icons.check_circle_outline_rounded,
+                        color: Color(0xFF2196F3),
+                      ),
+                      PartnerWorkflowStage(
+                        key: 'scheduled',
+                        label: 'Scheduled',
+                        count: 0,
+                        icon: Icons.calendar_month_outlined,
+                        color: Color(0xFF5C6BC0),
+                      ),
+                      PartnerWorkflowStage(
+                        key: 'visit',
+                        label: 'Visit due',
+                        count: 0,
+                        icon: Icons.home_work_outlined,
+                        color: Color(0xFFFF5722),
+                      ),
+                      PartnerWorkflowStage(
+                        key: 'completed',
+                        label: 'Completed',
+                        count: 0,
+                        icon: Icons.task_alt_rounded,
+                        color: AppColors.success,
+                      ),
+                      PartnerWorkflowStage(
+                        key: 'pickup',
+                        label: 'Pickup / return delivery',
+                        count: 0,
+                        icon: Icons.local_shipping_outlined,
+                        color: Color(0xFF00BCD4),
+                      ),
+                      PartnerWorkflowStage(
+                        key: 'video',
+                        label: 'Video requests',
+                        count: 0,
+                        icon: Icons.video_call_outlined,
+                        color: Color(0xFF7B1FA2),
+                      ),
+                      PartnerWorkflowStage(
+                        key: 'support',
+                        label: 'Help requests',
+                        count: 0,
+                        icon: Icons.support_agent_rounded,
+                        color: Color(0xFF795548),
+                      ),
+                    ],
+                    onStageSelected: (category) =>
+                        setState(() => _orderCategory = category),
+                  ),
+                  const SizedBox(height: 20),
                   Icon(
                     Icons.straighten_rounded,
                     size: 54,
@@ -310,19 +489,54 @@ class _MeasurementPartnerAssignmentsScreenState
               .toList();
           final activeOrders = visibleOrders.where((order) {
             final measurementTask = order['measurementTask'] == true;
-            final inbound =
-                order['inboundPickupStatus'] == 'assigned' &&
-                order['inboundPickupPartnerType'] == 'measurementPartner' &&
-                order['inboundPickupPartnerProfileId'] == widget.profileId;
+            final inbound = order['inboundPickupTaskForPartnerAccount'] == true;
             final outbound =
-                [
-                  'assigned',
-                  'in_transit',
-                ].contains(order['outboundHandoverStatus']) &&
-                order['outboundHandoverPartnerType'] == 'measurementPartner' &&
-                order['outboundHandoverPartnerProfileId'] == widget.profileId;
+                order['outboundHandoverTaskForPartnerAccount'] == true;
             return measurementTask || inbound || outbound;
           }).toList();
+          final measurementTasks = activeOrders
+              .where((order) => order['measurementTask'] == true)
+              .toList(growable: false);
+          bool measurementAccepted(Map<String, dynamic> order) =>
+              (order['measurementPartnerAcceptedAt'] ?? '')
+                  .toString()
+                  .isNotEmpty ||
+              const {
+                'accepted',
+                'appointment_scheduled',
+              }.contains((order['measurementStatus'] ?? '').toString());
+          final offeredMeasurements = measurementTasks
+              .where((order) => !measurementAccepted(order))
+              .toList(growable: false);
+          final acceptedMeasurements = measurementTasks
+              .where((order) {
+                final appointmentAt = (order['measurementAppointmentAt'] ?? '')
+                    .toString();
+                return measurementAccepted(order) && appointmentAt.isEmpty;
+              })
+              .toList(growable: false);
+          final scheduledMeasurements = measurementTasks
+              .where((order) {
+                return _measurementAppointmentIsUpcoming(order);
+              })
+              .toList(growable: false);
+          final visitMeasurements = measurementTasks
+              .where((order) {
+                final hasAppointment = (order['measurementAppointmentAt'] ?? '')
+                    .toString()
+                    .isNotEmpty;
+                return hasAppointment &&
+                    !_measurementAppointmentIsUpcoming(order);
+              })
+              .toList(growable: false);
+          final pickupAndDeliveryTasks = activeOrders
+              .where(
+                (order) => isMeasurementWorkspacePickupCategoryTask(
+                  order,
+                  widget.profileId,
+                ),
+              )
+              .toList(growable: false);
           final videoRequests = activeOrders
               .where(
                 (order) => order['measurementMethod'] == 'video_appointment',
@@ -330,6 +544,11 @@ class _MeasurementPartnerAssignmentsScreenState
               .toList(growable: false);
           final categoryOrders = switch (_orderCategory) {
             'video' => videoRequests,
+            'offered' => offeredMeasurements,
+            'accepted' => acceptedMeasurements,
+            'scheduled' => scheduledMeasurements,
+            'visit' => visitMeasurements,
+            'pickup' => pickupAndDeliveryTasks,
             'completed' => completedMeasurements,
             _ => activeOrders,
           };
@@ -337,10 +556,12 @@ class _MeasurementPartnerAssignmentsScreenState
             onRefresh: _refresh,
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(12),
               children: [
                 _availabilityControl(),
-                const SizedBox(height: 14),
+                const SizedBox(height: 8),
+                _deliveryAvailabilityControl(),
+                const SizedBox(height: 10),
                 TextField(
                   keyboardType: TextInputType.number,
                   onChanged: (value) => setState(() => _pinFilter = value),
@@ -361,33 +582,80 @@ class _MeasurementPartnerAssignmentsScreenState
                           ),
                   ),
                 ),
-                const SizedBox(height: 14),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      _measurementCategoryChip(
-                        'active',
-                        'Active measurement (${activeOrders.length})',
-                      ),
-                      const SizedBox(width: 8),
-                      _measurementCategoryChip(
-                        'video',
-                        'Video requests (${videoRequests.length})',
-                      ),
-                      const SizedBox(width: 8),
-                      _measurementCategoryChip(
-                        'support',
-                        'Help requests (${visibleSupportRequests.length})',
-                      ),
-                      const SizedBox(width: 8),
-                      _measurementCategoryChip(
-                        'completed',
-                        'Completed (${completedMeasurements.length})',
-                      ),
-                    ],
-                  ),
+                const SizedBox(height: 10),
+                PartnerWorkflowStageSummary(
+                  title: 'Measurement and service progress',
+                  compact: true,
+                  selectedStage: _orderCategory,
+                  stages: [
+                    PartnerWorkflowStage(
+                      key: 'active',
+                      label: 'All active work',
+                      count: activeOrders.length,
+                      icon: Icons.dashboard_outlined,
+                      color: AppColors.primary,
+                    ),
+                    PartnerWorkflowStage(
+                      key: 'offered',
+                      label: 'Offered',
+                      count: offeredMeasurements.length,
+                      icon: Icons.mark_email_unread_outlined,
+                      color: AppColors.warning,
+                    ),
+                    PartnerWorkflowStage(
+                      key: 'accepted',
+                      label: 'Accepted · to schedule',
+                      count: acceptedMeasurements.length,
+                      icon: Icons.check_circle_outline_rounded,
+                      color: const Color(0xFF2196F3),
+                    ),
+                    PartnerWorkflowStage(
+                      key: 'scheduled',
+                      label: 'Scheduled',
+                      count: scheduledMeasurements.length,
+                      icon: Icons.calendar_month_outlined,
+                      color: const Color(0xFF5C6BC0),
+                    ),
+                    PartnerWorkflowStage(
+                      key: 'visit',
+                      label: 'Visit due',
+                      count: visitMeasurements.length,
+                      icon: Icons.home_work_outlined,
+                      color: const Color(0xFFFF5722),
+                    ),
+                    PartnerWorkflowStage(
+                      key: 'completed',
+                      label: 'Completed',
+                      count: completedMeasurements.length,
+                      icon: Icons.task_alt_rounded,
+                      color: AppColors.success,
+                    ),
+                    PartnerWorkflowStage(
+                      key: 'pickup',
+                      label: 'Pickup / return delivery',
+                      count: pickupAndDeliveryTasks.length,
+                      icon: Icons.local_shipping_outlined,
+                      color: const Color(0xFF00BCD4),
+                    ),
+                    PartnerWorkflowStage(
+                      key: 'video',
+                      label: 'Video requests',
+                      count: videoRequests.length,
+                      icon: Icons.video_call_outlined,
+                      color: const Color(0xFF7B1FA2),
+                    ),
+                    PartnerWorkflowStage(
+                      key: 'support',
+                      label: 'Help requests',
+                      count: visibleSupportRequests.length,
+                      icon: Icons.support_agent_rounded,
+                      color: const Color(0xFF795548),
+                    ),
+                  ],
+                  onStageSelected: (category) =>
+                      setState(() => _orderCategory = category),
                 ),
+                const SizedBox(height: 12),
                 if (_orderCategory == 'support' &&
                     visibleSupportRequests.isEmpty)
                   const Padding(
@@ -422,11 +690,21 @@ class _MeasurementPartnerAssignmentsScreenState
                   Padding(
                     padding: const EdgeInsets.only(top: 36),
                     child: Text(
-                      _orderCategory == 'video'
-                          ? 'No video measurement requests are assigned to you.'
-                          : _orderCategory == 'active'
-                          ? 'No active or current measurement orders.'
-                          : 'No completed measurement history yet.',
+                      switch (_orderCategory) {
+                        'video' =>
+                          'No video measurement requests are assigned to you.',
+                        'offered' =>
+                          'No measurement offers are waiting for acceptance.',
+                        'accepted' =>
+                          'No accepted measurement requests are waiting to be scheduled.',
+                        'scheduled' =>
+                          'No future measurement appointments are scheduled.',
+                        'visit' => 'No measurement visits are due now.',
+                        'pickup' =>
+                          'No pickup or return delivery tasks are assigned to you.',
+                        'active' => 'No active or current measurement orders.',
+                        _ => 'No completed measurement history yet.',
+                      },
                       textAlign: TextAlign.center,
                       style: AppTextStyles.bodySmall,
                     ),
@@ -434,14 +712,16 @@ class _MeasurementPartnerAssignmentsScreenState
                 else ...[
                   Padding(
                     padding: const EdgeInsets.fromLTRB(2, 16, 2, 8),
-                    child: Text(
-                      _orderCategory == 'video'
-                          ? 'Video measurement requests'
-                          : _orderCategory == 'active'
-                          ? 'Active measurement / current orders'
-                          : 'Completed / History Orders',
-                      style: AppTextStyles.titleMedium,
-                    ),
+                    child: Text(switch (_orderCategory) {
+                      'video' => 'Video measurement requests',
+                      'offered' => 'Offered measurement requests',
+                      'accepted' => 'Accepted · ready to schedule',
+                      'scheduled' => 'Scheduled measurement appointments',
+                      'visit' => 'Visits due',
+                      'pickup' => 'Pickup / return delivery tasks',
+                      'active' => 'Active measurement / current orders',
+                      _ => 'Completed / History Orders',
+                    }, style: AppTextStyles.titleMedium),
                   ),
                   ...categoryOrders.map(
                     (order) => _MeasurementAssignmentCard(
@@ -547,6 +827,35 @@ class _MeasurementAssignmentCard extends StatelessWidget {
   DateTime? get _appointmentAt =>
       DateTime.tryParse(_text('measurementAppointmentAt'))?.toLocal();
 
+  bool get _appointmentIsUpcoming =>
+      _appointmentAt != null && _measurementAppointmentIsUpcoming(data);
+
+  String _appointmentWindowLabel(BuildContext context, DateTime appointment) {
+    if (_text('measurementMethod') == 'video_appointment') {
+      return TimeOfDay.fromDateTime(appointment).format(context);
+    }
+    return switch (_text('measurementAppointmentWindow')) {
+      'morning_9_1' => '9:00 AM–1:00 PM',
+      'evening_4_7' => '4:00 PM–7:00 PM',
+      _ => appointment.hour < 14 ? '9:00 AM–1:00 PM' : '4:00 PM–7:00 PM',
+    };
+  }
+
+  DateTime? _date(String key) => DateTime.tryParse(_text(key))?.toLocal();
+
+  bool get _inboundPickupTask =>
+      _text('inboundPickupTaskForPartnerAccount') == 'true';
+
+  bool get _outboundHandoverTask =>
+      _text('outboundHandoverTaskForPartnerAccount') == 'true';
+
+  bool get _measurementAccepted =>
+      _date('measurementPartnerAcceptedAt') != null ||
+      const {
+        'accepted',
+        'appointment_scheduled',
+      }.contains(_text('measurementStatus'));
+
   bool get _measurementCompleted =>
       _text('measurementSubmissionStatus') == 'completed' &&
       _text('measurementPartnerCompletedByProfileId') == profileId;
@@ -566,9 +875,139 @@ class _MeasurementAssignmentCard extends StatelessWidget {
   };
 
   List<String> get _measurementCriteria {
-    // Always use the full current chart, even if a device has a cached response
-    // from an older backend that returned fewer measurements.
+    final requested = data['measurementCriteria'];
+    if (requested is List) {
+      final criteria = requested
+          .map((value) => value.toString())
+          .where(GarmentMeasurementCatalog.keys.contains)
+          .toList(growable: false);
+      if (criteria.isNotEmpty) return criteria;
+    }
+    // Older server responses do not include a Tailor-selected subset.
     return GarmentMeasurementCatalog.keys;
+  }
+
+  Future<void> _acceptAssignment(BuildContext context) async {
+    try {
+      await OrderLifecycleService.acceptMeasurementPartnerAssignment(
+        orderId: orderId,
+        accountId: accountId,
+        profileId: profileId,
+        isVideo: _text('measurementMethod') == 'video_appointment',
+      );
+      await onSaved();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Measurement request accepted.')),
+        );
+      }
+    } on FirebaseFunctionsException catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message ?? 'Could not accept request.')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not accept request. Please retry.'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _rejectForInsufficientMaterial(BuildContext context) async {
+    final controller = TextEditingController();
+    String? validationMessage;
+    final note = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Reject order · material insufficient'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Explain why the available fabric or material cannot support the requested garment. The order will be cancelled, the refund will be routed to Helpdesk, and the Customer will be notified.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: controller,
+                minLines: 3,
+                maxLines: 5,
+                maxLength: 800,
+                onChanged: (_) =>
+                    setDialogState(() => validationMessage = null),
+                decoration: InputDecoration(
+                  labelText: 'Note for Customer and Helpdesk',
+                  errorText: validationMessage,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Keep order'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppColors.error),
+              onPressed: () {
+                final value = controller.text.trim();
+                if (value.length < 8) {
+                  setDialogState(
+                    () => validationMessage = 'Enter at least 8 characters.',
+                  );
+                  return;
+                }
+                Navigator.pop(dialogContext, value);
+              },
+              child: const Text('Reject and cancel order'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (note == null || !context.mounted) return;
+    try {
+      final result = await OrderLifecycleService.rejectMeasurementPartnerOrder(
+        orderId: orderId,
+        accountId: accountId,
+        profileId: profileId,
+        note: note,
+      );
+      await onSaved();
+      if (!context.mounted) return;
+      final refundDue = (result['refundDue'] as num?)?.toDouble() ?? 0;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            refundDue > 0
+                ? 'Order rejected. ₹${refundDue.toStringAsFixed(0)} refund and your note were sent to Helpdesk for processing.'
+                : 'Order rejected and the note was sent to Helpdesk.',
+          ),
+        ),
+      );
+    } on FirebaseFunctionsException catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(error.message ?? 'Could not reject order.')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not reject order. Please retry.'),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _schedule(BuildContext context) async {
@@ -588,6 +1027,7 @@ class _MeasurementAssignmentCard extends StatelessWidget {
         profileId: profileId,
         appointmentAt: draft.at,
         isVideo: isVideo,
+        appointmentWindow: draft.window,
       );
       await onSaved();
       if (context.mounted) {
@@ -677,20 +1117,63 @@ class _MeasurementAssignmentCard extends StatelessWidget {
     final material = _text('fabricChoice', _text('fabricDescription'));
     final designImageUrl = _text('designImageUrl');
     final statusLabel = _hasMeasurementTask
-        ? appointment == null
-              ? 'Needs scheduling'
-              : 'Scheduled'
+        ? _measurementCompleted
+              ? 'Measurement completed'
+              : !_measurementAccepted
+              ? 'Offered · awaiting response'
+              : appointment == null
+              ? 'Accepted · schedule visit'
+              : _appointmentIsUpcoming
+              ? 'Scheduled'
+              : 'Visit due'
         : _measurementCompleted
         ? 'Measurement completed'
         : _text('inboundPickupStatus') == 'assigned'
         ? 'Pickup assigned'
         : 'Return delivery assigned';
+    final measurementStep = _measurementCompleted
+        ? 4
+        : !_measurementAccepted
+        ? 0
+        : appointment == null
+        ? 1
+        : _appointmentIsUpcoming
+        ? 2
+        : 3;
     final submittedValues = data['measurementSubmittedValues'] is Map
         ? Map<String, dynamic>.from(data['measurementSubmittedValues'] as Map)
         : <String, dynamic>{};
     final completedAt = DateTime.tryParse(
       _text('measurementPartnerCompletedAt'),
     )?.toLocal();
+    final orderPlacedAt = _date('orderDate');
+    final history =
+        <MapEntry<String, DateTime?>>[
+            MapEntry('Order placed', _date('orderDate')),
+            MapEntry('Measurement assigned', _date('measurementAssignedAt')),
+            MapEntry(
+              'Appointment scheduled',
+              _date('measurementAppointmentScheduledAt'),
+            ),
+            MapEntry(
+              'Measurement request accepted',
+              _date('measurementPartnerAcceptedAt'),
+            ),
+            MapEntry('Pickup assigned', _date('inboundPickupAssignedAt')),
+            MapEntry('Pickup collected', _date('inboundPickupCollectedAt')),
+            MapEntry('Received by Tailor', _date('inboundPickupReceivedAt')),
+            MapEntry(
+              'Return delivery assigned',
+              _date('outboundHandoverAssignedAt'),
+            ),
+            MapEntry(
+              'Return delivery accepted',
+              _date('outboundHandoverAcceptedAt'),
+            ),
+            MapEntry('Delivered', _date('outboundHandoverDeliveredAt')),
+            MapEntry('Measurements completed', completedAt),
+          ].where((entry) => entry.value != null).toList()
+          ..sort((left, right) => left.value!.compareTo(right.value!));
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
       color: AppColors.surface,
@@ -705,9 +1188,11 @@ class _MeasurementAssignmentCard extends StatelessWidget {
                 Text(
                   statusLabel,
                   style: AppTextStyles.bodySmall.copyWith(
-                    color: _hasMeasurementTask && appointment == null
+                    color: _measurementCompleted || !_hasMeasurementTask
+                        ? AppColors.success
+                        : !_measurementAccepted || appointment == null
                         ? AppColors.warning
-                        : AppColors.success,
+                        : AppColors.primary,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -715,16 +1200,10 @@ class _MeasurementAssignmentCard extends StatelessWidget {
             ),
             OrderStageProgress(
               stages: _hasMeasurementTask
-                  ? const ['Assigned', 'Scheduled', 'Visit', 'Submitted']
+                  ? const ['Offered', 'Accepted', 'Scheduled', 'Visit', 'Done']
                   : const ['Assigned', 'Collect', 'Return', 'Done'],
               currentStep: _hasMeasurementTask
-                  ? _measurementCompleted
-                        ? 3
-                        : appointment == null
-                        ? 0
-                        : appointment.isBefore(DateTime.now())
-                        ? 2
-                        : 1
+                  ? measurementStep
                   : _measurementCompleted
                   ? 3
                   : _text('outboundHandoverStatus') == 'in_transit'
@@ -740,6 +1219,11 @@ class _MeasurementAssignmentCard extends StatelessWidget {
               'Order · ${_text('orderTrackingId', orderId)}',
               style: AppTextStyles.bodySmall,
             ),
+            if (orderPlacedAt != null)
+              Text(
+                'Order date · ${MaterialLocalizations.of(context).formatMediumDate(orderPlacedAt)} · ${TimeOfDay.fromDateTime(orderPlacedAt).format(context)}',
+                style: AppTextStyles.bodySmall,
+              ),
             if (_text('deliveryPincode').isNotEmpty)
               Text(
                 'PIN · ${_text('deliveryPincode')}',
@@ -755,6 +1239,26 @@ class _MeasurementAssignmentCard extends StatelessWidget {
               Text(
                 'Visit address · ${_text('deliveryAddress')}',
                 style: AppTextStyles.bodySmall,
+              ),
+            if (history.isNotEmpty)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(left: 8, bottom: 8),
+                title: Text('Order history (${history.length})'),
+                children: history
+                    .map((entry) {
+                      final at = entry.value!;
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.check_circle_outline_rounded),
+                        title: Text(entry.key),
+                        subtitle: Text(
+                          '${MaterialLocalizations.of(context).formatMediumDate(at)} · ${TimeOfDay.fromDateTime(at).format(context)}',
+                        ),
+                        contentPadding: EdgeInsets.zero,
+                      );
+                    })
+                    .toList(growable: false),
               ),
             if (_hasMeasurementTask)
               Text(_methodLabel, style: AppTextStyles.bodySmall),
@@ -785,7 +1289,7 @@ class _MeasurementAssignmentCard extends StatelessWidget {
             if (_hasMeasurementTask && appointment != null) ...[
               const SizedBox(height: 8),
               Text(
-                'Appointment · ${MaterialLocalizations.of(context).formatMediumDate(appointment)} · ${TimeOfDay.fromDateTime(appointment).format(context)}',
+                'Appointment · ${MaterialLocalizations.of(context).formatMediumDate(appointment)} · ${_appointmentWindowLabel(context, appointment)}',
                 style: AppTextStyles.bodySmall,
               ),
             ],
@@ -841,18 +1345,30 @@ class _MeasurementAssignmentCard extends StatelessWidget {
             ],
             if (showActions && _hasMeasurementTask) ...[
               const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () => _schedule(context),
-                  icon: const Icon(Icons.calendar_month_outlined),
-                  label: Text(
-                    appointment == null
-                        ? 'Assign appointment slot'
-                        : 'Update appointment slot',
+              if (!_measurementAccepted && !_measurementCompleted)
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => _acceptAssignment(context),
+                    icon: const Icon(Icons.check_circle_outline_rounded),
+                    label: const Text('Accept measurement request'),
                   ),
                 ),
-              ),
+              if (_measurementAccepted && !_measurementCompleted) ...[
+                if (appointment == null) const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => _schedule(context),
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    label: Text(
+                      appointment == null
+                          ? 'Set appointment slot'
+                          : 'Update appointment slot',
+                    ),
+                  ),
+                ),
+              ],
               if (appointment != null &&
                   _text('measurementSubmissionStatus') != 'completed' &&
                   _text('measurementStatus') != 'completed') ...[
@@ -868,16 +1384,38 @@ class _MeasurementAssignmentCard extends StatelessWidget {
                   ),
                 ),
               ],
+              if (!_measurementCompleted) ...[
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () => _rejectForInsufficientMaterial(context),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.error,
+                    ),
+                    icon: const Icon(Icons.report_gmailerrorred_outlined),
+                    label: const Text('Reject · material insufficient'),
+                  ),
+                ),
+              ],
             ],
-            if (showActions &&
-                _text('inboundPickupStatus') == 'assigned' &&
-                _text('inboundPickupPartnerType') == 'measurementPartner' &&
-                _text('inboundPickupPartnerProfileId') == profileId) ...[
+            if (showActions && _inboundPickupTask) ...[
+              if (_hasMeasurementTask && !_measurementAccepted) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Accept the measurement request before confirming pickup collection.',
+                  style: AppTextStyles.bodySmall.copyWith(
+                    color: AppColors.textHint,
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: () => _advanceHandover(context, 'collectInbound'),
+                  onPressed: _hasMeasurementTask && !_measurementAccepted
+                      ? null
+                      : () => _advanceHandover(context, 'collectInbound'),
                   icon: const Icon(Icons.inventory_2_outlined),
                   label: const Text('Confirm pickup completed'),
                 ),
@@ -891,8 +1429,11 @@ class _MeasurementAssignmentCard extends StatelessWidget {
               ),
             ],
             if (_text('inboundPickupStatus') == 'collectedFromCustomer' &&
-                _text('inboundPickupPartnerType') == 'measurementPartner' &&
-                _text('inboundPickupPartnerProfileId') == profileId &&
+                _text('inboundPickupPartnerAccountId') == accountId &&
+                const {
+                  'measurementPartner',
+                  'deliveryPartner',
+                }.contains(_text('inboundPickupPartnerType')) &&
                 _text('inboundPickupCollectedAt').isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
@@ -903,9 +1444,8 @@ class _MeasurementAssignmentCard extends StatelessWidget {
               ),
             ],
             if (showActions &&
+                _outboundHandoverTask &&
                 _text('outboundHandoverStatus') == 'assigned' &&
-                _text('outboundHandoverPartnerType') == 'measurementPartner' &&
-                _text('outboundHandoverPartnerProfileId') == profileId &&
                 _text('orderStatus') == 'readyForPickup' &&
                 _text('paymentStatus') == 'fullyPaid') ...[
               const SizedBox(height: 8),
@@ -926,9 +1466,8 @@ class _MeasurementAssignmentCard extends StatelessWidget {
               ),
             ],
             if (showActions &&
+                _outboundHandoverTask &&
                 _text('outboundHandoverStatus') == 'in_transit' &&
-                _text('outboundHandoverPartnerType') == 'measurementPartner' &&
-                _text('outboundHandoverPartnerProfileId') == profileId &&
                 _text('orderStatus') == 'outForDelivery') ...[
               const SizedBox(height: 8),
               SizedBox(
@@ -972,11 +1511,24 @@ class _MeasurementAssignmentCard extends StatelessWidget {
         return;
       }
     }
+    final inbound = action == 'collectInbound' || action == 'declineInbound';
+    final assignedAccountId = _text(
+      inbound
+          ? 'inboundPickupPartnerAccountId'
+          : 'outboundHandoverPartnerAccountId',
+      accountId,
+    );
+    final assignedProfileId = _text(
+      inbound
+          ? 'inboundPickupPartnerProfileId'
+          : 'outboundHandoverPartnerProfileId',
+      profileId,
+    );
     try {
       await OrderLifecycleService.advanceDeliveryOrder(
         orderId: orderId,
-        accountId: accountId,
-        profileId: profileId,
+        accountId: assignedAccountId,
+        profileId: assignedProfileId,
         action: action,
         deliveryPin: deliveryPin,
         pickupPhotoPath: pickupPhotoPath,
@@ -1017,9 +1569,10 @@ class _MeasurementAssignmentCard extends StatelessWidget {
 }
 
 class _AppointmentDraft {
-  const _AppointmentDraft({required this.at});
+  const _AppointmentDraft({required this.at, this.window});
 
   final DateTime at;
+  final String? window;
 }
 
 class _MeasurementSubmissionDraft {
@@ -1234,6 +1787,7 @@ class _MeasurementAppointmentDialog extends StatefulWidget {
 class _MeasurementAppointmentDialogState
     extends State<_MeasurementAppointmentDialog> {
   DateTime? _appointmentAt;
+  String _appointmentWindow = 'morning_9_1';
 
   bool get _canSave =>
       _appointmentAt != null && _appointmentAt!.isAfter(DateTime.now());
@@ -1242,6 +1796,20 @@ class _MeasurementAppointmentDialogState
   void initState() {
     super.initState();
     _appointmentAt = widget.initialDate?.toLocal();
+    if (!widget.isVideo && _appointmentAt != null) {
+      final initial = _appointmentAt!;
+      _appointmentWindow = initial.hour >= 14 ? 'evening_4_7' : 'morning_9_1';
+      _setHomeVisitStart(DateTime(initial.year, initial.month, initial.day));
+    }
+  }
+
+  void _setHomeVisitStart(DateTime date) {
+    _appointmentAt = DateTime(
+      date.year,
+      date.month,
+      date.day,
+      _appointmentWindow == 'morning_9_1' ? 9 : 16,
+    );
   }
 
   Future<void> _chooseAppointment() async {
@@ -1254,21 +1822,36 @@ class _MeasurementAppointmentDialogState
       lastDate: now.add(const Duration(days: 180)),
     );
     if (!mounted || date == null) return;
-    final time = await showTimePicker(
-      context: context,
-      initialTime: _appointmentAt == null
-          ? const TimeOfDay(hour: 10, minute: 0)
-          : TimeOfDay.fromDateTime(_appointmentAt!),
-    );
-    if (!mounted || time == null) return;
-    setState(() {
-      _appointmentAt = DateTime(
-        date.year,
-        date.month,
-        date.day,
-        time.hour,
-        time.minute,
+    if (widget.isVideo) {
+      final time = await showTimePicker(
+        context: context,
+        initialTime: _appointmentAt == null
+            ? const TimeOfDay(hour: 10, minute: 0)
+            : TimeOfDay.fromDateTime(_appointmentAt!),
       );
+      if (!mounted || time == null) return;
+      setState(() {
+        _appointmentAt = DateTime(
+          date.year,
+          date.month,
+          date.day,
+          time.hour,
+          time.minute,
+        );
+      });
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _setHomeVisitStart(date);
+    });
+  }
+
+  void _selectWindow(String window) {
+    setState(() {
+      _appointmentWindow = window;
+      final current = _appointmentAt;
+      if (current != null) _setHomeVisitStart(current);
     });
   }
 
@@ -1276,8 +1859,12 @@ class _MeasurementAppointmentDialogState
   Widget build(BuildContext context) {
     final at = _appointmentAt;
     final dateText = at == null
-        ? 'Choose date and time'
-        : '${MaterialLocalizations.of(context).formatMediumDate(at)} · ${TimeOfDay.fromDateTime(at).format(context)}';
+        ? widget.isVideo
+              ? 'Choose date and time'
+              : 'Choose date'
+        : widget.isVideo
+        ? '${MaterialLocalizations.of(context).formatMediumDate(at)} · ${TimeOfDay.fromDateTime(at).format(context)}'
+        : MaterialLocalizations.of(context).formatMediumDate(at);
     return AlertDialog(
       title: Text(
         widget.isVideo ? 'Schedule video measurement' : 'Schedule home visit',
@@ -1289,7 +1876,7 @@ class _MeasurementAppointmentDialogState
           Text(
             widget.isVideo
                 ? 'Choose a time. SuiSakhi will create a Google Meet link and share it with the Customer and Tailor.'
-                : 'Choose a time for the Customer. The Tailor will confirm the final measurements.',
+                : 'Choose a date and an arrival window. The Partner may arrive any time during the window; no exact arrival time is promised.',
             style: AppTextStyles.bodySmall,
           ),
           const SizedBox(height: 12),
@@ -1298,6 +1885,30 @@ class _MeasurementAppointmentDialogState
             icon: const Icon(Icons.calendar_month_outlined),
             label: Text(dateText),
           ),
+          if (!widget.isVideo) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ChoiceChip(
+                  label: const Text('Morning · 9:00 AM–1:00 PM'),
+                  selected: _appointmentWindow == 'morning_9_1',
+                  onSelected: (_) => _selectWindow('morning_9_1'),
+                ),
+                ChoiceChip(
+                  label: const Text('Evening · 4:00 PM–7:00 PM'),
+                  selected: _appointmentWindow == 'evening_4_7',
+                  onSelected: (_) => _selectWindow('evening_4_7'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Fabric pickup is tracked separately with this visit.',
+              style: AppTextStyles.bodySmall,
+            ),
+          ],
         ],
       ),
       actions: [
@@ -1307,9 +1918,12 @@ class _MeasurementAppointmentDialogState
         ),
         FilledButton(
           onPressed: _canSave
-              ? () => Navigator.of(
-                  context,
-                ).pop(_AppointmentDraft(at: _appointmentAt!))
+              ? () => Navigator.of(context).pop(
+                  _AppointmentDraft(
+                    at: _appointmentAt!,
+                    window: widget.isVideo ? null : _appointmentWindow,
+                  ),
+                )
               : null,
           child: const Text('Share appointment'),
         ),

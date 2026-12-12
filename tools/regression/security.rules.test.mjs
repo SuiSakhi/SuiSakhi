@@ -1,0 +1,245 @@
+import {readFile} from 'node:fs/promises';
+import {after, before, beforeEach, test} from 'node:test';
+import {
+  assertFails,
+  assertSucceeds,
+  initializeTestEnvironment,
+} from '@firebase/rules-unit-testing';
+
+const projectId = 'demo-suisakhi-rules';
+const orderId = 'order-core-1';
+const otherOrderId = 'order-quickcare-1';
+const offeredOrderId = 'order-offered-1';
+
+let testEnv;
+
+before(async () => {
+  testEnv = await initializeTestEnvironment({
+    projectId,
+    firestore: {
+      rules: await readFile(new URL('../../firebase/firestore.rules', import.meta.url), 'utf8'),
+    },
+    storage: {
+      rules: await readFile(new URL('../../firebase/storage.rules', import.meta.url), 'utf8'),
+    },
+  });
+});
+
+after(async () => {
+  await testEnv?.cleanup();
+});
+
+beforeEach(async () => {
+  await testEnv.clearFirestore();
+  await testEnv.clearStorage();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await Promise.all([
+      db.doc('users/tailor-uid').set({accountId: 'acct-tailor', activeProfileId: 'tailor-profile'}),
+      db.doc('users/measurement-uid').set({accountId: 'acct-measurement', activeProfileId: 'measurement-profile'}),
+      db.doc('users/delivery-uid').set({accountId: 'acct-delivery', activeProfileId: 'delivery-profile'}),
+      db.doc('users/other-uid').set({accountId: 'acct-other', activeProfileId: 'other-profile'}),
+      db.doc('accounts/acct-tailor').set({mobileE164: '+15550000101'}),
+      db.doc('accounts/acct-measurement').set({mobileE164: '+15550000102'}),
+      db.doc('accounts/acct-delivery').set({mobileE164: '+15550000103'}),
+      db.doc('accounts/acct-other').set({mobileE164: '+15550000104'}),
+      db.doc('config/admin').set({adminUids: ['admin-uid']}),
+      db.doc('config/support').set({supportUids: ['support-uid']}),
+      db.doc(`orders/${orderId}`).set({
+        customerId: 'customer-uid',
+        orderModuleType: 'coreTailoring',
+        assignmentVersion: 'v1',
+        assignmentStatus: 'finalized',
+        assignedTailorAccountId: 'acct-tailor',
+        assignedTailorProfileId: 'tailor-profile',
+        measurementPartnerAccountId: 'acct-measurement',
+        measurementPartnerProfileId: 'measurement-profile',
+        inboundPickupPartnerAccountId: 'acct-measurement',
+        inboundPickupPartnerProfileId: 'delivery-profile',
+        inboundPickupPartnerType: 'deliveryPartner',
+        inboundPickupStatus: 'assigned',
+        deliveryPartnerAccountId: 'acct-delivery',
+      }),
+      db.doc(`orders/${otherOrderId}`).set({
+        customerUid: 'customer-uid',
+        orderModuleType: 'quickCare',
+        assignedPartnerAccountId: 'acct-delivery',
+        assignedPartnerProfileId: 'delivery-profile',
+      }),
+      db.doc(`orders/${offeredOrderId}`).set({
+        customerId: 'customer-uid',
+        orderModuleType: 'coreTailoring',
+        assignmentVersion: 'v1',
+        assignmentStatus: 'offered',
+      }),
+      db.doc(`order_assignment_state/${offeredOrderId}`).set({
+        orderId: offeredOrderId,
+        customerUid: 'customer-uid',
+        status: 'offered',
+        activeCandidate: {accountId: 'acct-tailor', profileId: 'tailor-profile'},
+      }),
+      db.doc(`order_instruction_media_access/${orderId}`).set({
+        orderId,
+        customerUid: 'customer-uid',
+        tailorUid: 'tailor-uid',
+        adminUids: ['admin-uid'],
+        supportUids: ['support-uid'],
+        supportPhones: [],
+      }),
+      db.doc(`order_instruction_media_access/${offeredOrderId}`).set({
+        orderId: offeredOrderId,
+        customerUid: 'customer-uid',
+        tailorUid: 'tailor-uid',
+        adminUids: ['admin-uid'],
+        supportUids: ['support-uid'],
+        supportPhones: [],
+      }),
+    ]);
+    const storage = context.storage();
+    await Promise.all([
+      storage.ref(`order_pickup_photos/${orderId}/measurement-uid/pickup.jpg`)
+        .put(Buffer.from('pickup-evidence'), {contentType: 'image/jpeg'}),
+      storage.ref(`order_pickup_photos/${otherOrderId}/delivery-uid/evidence.jpg`)
+        .put(Buffer.from('quickcare-evidence'), {contentType: 'image/jpeg'}),
+      storage.ref(`customer_fabrics/customer-uid/orders/${offeredOrderId}/design/front.jpg`)
+        .put(Buffer.from('design-reference'), {contentType: 'image/jpeg'}),
+      storage.ref(`order_instruction_media/customer-uid/orders/${orderId}/voice.m4a`)
+        .put(Buffer.from('voice-note'), {
+          contentType: 'audio/mp4',
+          customMetadata: {customerUid: 'customer-uid', orderId},
+        }),
+      storage.ref(`order_instruction_media/customer-uid/orders/${orderId}/video.mp4`)
+        .put(Buffer.from('video-note'), {
+          contentType: 'video/mp4',
+          customMetadata: {customerUid: 'customer-uid', orderId},
+        }),
+      storage.ref(`order_instruction_media/customer-uid/orders/${offeredOrderId}/voice.m4a`)
+        .put(Buffer.from('offered-voice-note'), {
+          contentType: 'audio/mp4',
+          customMetadata: {customerUid: 'customer-uid', orderId: offeredOrderId},
+        }),
+      storage.ref(`order_instruction_media/customer-uid/orders/${offeredOrderId}/video.mp4`)
+        .put(Buffer.from('offered-video-note'), {
+          contentType: 'video/mp4',
+          customMetadata: {customerUid: 'customer-uid', orderId: offeredOrderId},
+        }),
+    ]);
+  });
+});
+
+function user(uid, phone) {
+  return testEnv.authenticatedContext(uid, phone ? {phone_number: phone} : {});
+}
+
+function getStorageUrl(uid, path, phone) {
+  return user(uid, phone).storage().ref(path).getDownloadURL();
+}
+
+test('Firestore order reads are scoped to the customer, assigned partner, current offer, and operations staff', async () => {
+  const owner = user('customer-uid').firestore();
+  const stranger = user('stranger-uid').firestore();
+  const tailor = user('tailor-uid').firestore();
+  const measurement = user('measurement-uid').firestore();
+  const delivery = user('delivery-uid').firestore();
+  const offeredTailor = user('tailor-uid').firestore();
+  const admin = user('admin-uid').firestore();
+  const support = user('support-uid').firestore();
+
+  await assertSucceeds(owner.doc(`orders/${orderId}`).get());
+  await assertFails(stranger.doc(`orders/${orderId}`).get());
+  await assertSucceeds(tailor.doc(`orders/${orderId}`).get());
+  await assertSucceeds(measurement.doc(`orders/${orderId}`).get());
+  await assertSucceeds(delivery.doc(`orders/${otherOrderId}`).get());
+  await assertSucceeds(offeredTailor.doc(`orders/${offeredOrderId}`).get());
+  await assertSucceeds(admin.doc(`orders/${orderId}`).get());
+  await assertSucceeds(support.doc(`orders/${orderId}`).get());
+  await assertFails(user('other-uid').firestore().doc(`orders/${orderId}`).get());
+});
+
+test('order event history follows the parent order access boundary', async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`orders/${orderId}/events/event-1`).set({type: 'seed'});
+  });
+  await assertSucceeds(user('customer-uid').firestore().doc(`orders/${orderId}/events/event-1`).get());
+  await assertFails(user('stranger-uid').firestore().doc(`orders/${orderId}/events/event-1`).get());
+});
+
+test('order instruction media access projections remain server-only', async () => {
+  await assertFails(user('tailor-uid').firestore()
+    .doc(`order_instruction_media_access/${orderId}`).get());
+  await assertFails(user('admin-uid').firestore()
+    .doc(`order_instruction_media_access/${orderId}`).set({tailorUid: 'stranger-uid'}));
+});
+
+test('common customer, Tailor, and Delivery order queries remain usable with scoped rules', async () => {
+  const ownerDb = user('customer-uid').firestore();
+  const tailorDb = user('tailor-uid').firestore();
+  const deliveryDb = user('delivery-uid').firestore();
+  const adminDb = user('admin-uid').firestore();
+
+  await assertSucceeds(ownerDb.collection('orders').where('customerId', '==', 'customer-uid').get());
+  await assertFails(ownerDb.collection('orders').get());
+  await assertSucceeds(tailorDb.collection('orders')
+    .where('assignedTailorAccountId', '==', 'acct-tailor')
+    .where('assignedTailorProfileId', '==', 'tailor-profile').get());
+  await assertSucceeds(deliveryDb.collection('orders')
+    .where('assignedPartnerAccountId', '==', 'acct-delivery')
+    .where('assignedPartnerProfileId', '==', 'delivery-profile').get());
+  const sharedPartnerDb = user('measurement-uid', '+15550000102').firestore();
+  const sharedPickup = await assertSucceeds(sharedPartnerDb.collection('orders')
+    .where('inboundPickupPartnerAccountId', '==', 'acct-measurement')
+    .where('inboundPickupStatus', '==', 'assigned').get());
+  if (!sharedPickup.docs.some((doc) => doc.id === orderId)) {
+    throw new Error('The shared inbound pickup was not returned to the partner account.');
+  }
+  await assertSucceeds(adminDb.collection('orders').get());
+});
+
+test('order pickup photos are private to the order owner, assigned participants, Admin, and Helpdesk', async () => {
+  const path = `order_pickup_photos/${orderId}/measurement-uid/pickup.jpg`;
+  await assertSucceeds(getStorageUrl('customer-uid', path));
+  await assertSucceeds(getStorageUrl('measurement-uid', path, '+15550000102'));
+  await assertSucceeds(getStorageUrl('tailor-uid', path, '+15550000101'));
+  await assertSucceeds(getStorageUrl('delivery-uid', path, '+15550000103'));
+  await assertSucceeds(getStorageUrl('admin-uid', path));
+  await assertSucceeds(getStorageUrl('support-uid', path));
+  await assertFails(getStorageUrl('stranger-uid', path));
+});
+
+test('unrelated customers and partners cannot read another category order photo', async () => {
+  const path = `order_pickup_photos/${otherOrderId}/delivery-uid/evidence.jpg`;
+  await assertSucceeds(getStorageUrl('customer-uid', path));
+  await assertSucceeds(getStorageUrl('delivery-uid', path, '+15550000103'));
+  await assertFails(getStorageUrl('stranger-uid', path));
+});
+
+test('the current offered Tailor can read customer-selected order design media', async () => {
+  const path = `customer_fabrics/customer-uid/orders/${offeredOrderId}/design/front.jpg`;
+  await assertSucceeds(getStorageUrl('customer-uid', path));
+  await assertSucceeds(getStorageUrl('tailor-uid', path));
+  await assertFails(getStorageUrl('other-uid', path));
+});
+
+test('order instruction recordings are readable by the owner, assigned or offered Tailor, Admin, and Helpdesk', async () => {
+  const assignedPath = `order_instruction_media/customer-uid/orders/${orderId}/voice.m4a`;
+  const assignedVideoPath = `order_instruction_media/customer-uid/orders/${orderId}/video.mp4`;
+  const offeredPath = `order_instruction_media/customer-uid/orders/${offeredOrderId}/voice.m4a`;
+  const offeredVideoPath = `order_instruction_media/customer-uid/orders/${offeredOrderId}/video.mp4`;
+  await assertSucceeds(getStorageUrl('customer-uid', assignedPath));
+  await assertSucceeds(getStorageUrl('tailor-uid', assignedPath, '+15550000101'));
+  await assertSucceeds(getStorageUrl('tailor-uid', assignedVideoPath, '+15550000101'));
+  await assertSucceeds(getStorageUrl('tailor-uid', offeredPath, '+15550000101'));
+  await assertSucceeds(getStorageUrl('tailor-uid', offeredVideoPath, '+15550000101'));
+  await assertSucceeds(getStorageUrl('admin-uid', assignedPath));
+  await assertSucceeds(getStorageUrl('support-uid', assignedPath));
+  await assertFails(getStorageUrl('other-uid', assignedPath));
+});
+
+test('only an assigned partner may upload order pickup evidence', async () => {
+  const path = `order_pickup_photos/${orderId}/measurement-uid/new.jpg`;
+  await assertSucceeds(user('measurement-uid', '+15550000102').storage().ref(path)
+    .put(Buffer.from('new-evidence'), {contentType: 'image/jpeg'}));
+  await assertFails(user('stranger-uid').storage()
+    .ref(`order_pickup_photos/${orderId}/stranger-uid/new.jpg`)
+    .put(Buffer.from('unauthorized'), {contentType: 'image/jpeg'}));
+});

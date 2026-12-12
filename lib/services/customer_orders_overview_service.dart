@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../core/order_sorting.dart';
 import '../models/dress.dart';
 import '../models/prd_catalog.dart';
 
@@ -93,11 +94,11 @@ class CustomerOrdersOverview {
 
     final orderSnapshot = results[0] as QuerySnapshot<Map<String, dynamic>>;
     final draftSnapshot = results[1] as QuerySnapshot<Map<String, dynamic>>?;
-    final orders =
-        orderSnapshot.docs
-            .map((doc) => DressOrder.fromFirestore(doc.id, doc.data()))
-            .toList()
-          ..sort((a, b) => b.orderDate.compareTo(a.orderDate));
+    final orderDocs = [...orderSnapshot.docs]
+      ..sort((a, b) => compareOrderMapsNewestFirst(a.data(), b.data()));
+    final orders = orderDocs
+        .map((doc) => DressOrder.fromFirestore(doc.id, doc.data()))
+        .toList();
     final drafts =
         (draftSnapshot?.docs ??
                 const <QueryDocumentSnapshot<Map<String, dynamic>>>[])
@@ -119,17 +120,77 @@ class OrderDashboardAlert {
     required this.title,
     required this.message,
     required this.actionLabel,
+    this.notificationAtOverride,
+    this.isTailorMessage = false,
+    this.requiresHandoverPin = false,
   });
 
   final DressOrder order;
   final String title;
   final String message;
   final String actionLabel;
+  final DateTime? notificationAtOverride;
+  final bool isTailorMessage;
+  final bool requiresHandoverPin;
+
+  DateTime get notificationAt => notificationAtOverride ??
+      (title == 'Measurement visit scheduled'
+      ? order.measurementAppointmentScheduledAt ??
+            order.measurementAppointmentAt ??
+            order.orderDate
+      : order.orderDate);
 
   static OrderDashboardAlert? fromOrder(DressOrder order) {
+    if (order.status == OrderStatus.cancelled &&
+        order.cancelledBy == 'measurementPartner') {
+      return OrderDashboardAlert(
+        order: order,
+        title: 'Order cancelled · refund follow-up',
+        message: order.cancellationRefundDue > 0
+            ? 'The Measurement Partner reported that the material is insufficient. A ₹${order.cancellationRefundDue.toStringAsFixed(0)} refund is with Helpdesk for processing.'
+            : 'The Measurement Partner reported that the material is insufficient. Helpdesk has been notified.',
+        actionLabel: 'View order update',
+      );
+    }
     if (order.status == OrderStatus.cancelled ||
         order.status == OrderStatus.delivered) {
       return null;
+    }
+
+    final appointmentAt = order.measurementAppointmentAt;
+    if (appointmentAt != null &&
+        order.measurementStatus == 'appointment_scheduled') {
+      const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+      const months = [
+        'Jan',
+        'Feb',
+        'Mar',
+        'Apr',
+        'May',
+        'Jun',
+        'Jul',
+        'Aug',
+        'Sep',
+        'Oct',
+        'Nov',
+        'Dec',
+      ];
+      final localAppointment = appointmentAt.toLocal();
+      final dateLabel =
+          '${weekdays[localAppointment.weekday - 1]}, '
+          '${months[localAppointment.month - 1]} ${localAppointment.day}';
+      final arrivalWindow = switch (order.measurementAppointmentWindow) {
+        'morning_9_1' => '9:00 AM–1:00 PM',
+        'evening_4_7' => '4:00 PM–7:00 PM',
+        _ => _formatAppointmentTime(localAppointment),
+      };
+      return OrderDashboardAlert(
+        order: order,
+        title: 'Measurement visit scheduled',
+        message:
+            'Your SuiSakhi Measurement Partner will visit on $dateLabel, $arrivalWindow.',
+        actionLabel: 'View schedule',
+      );
     }
 
     final fabricStatus = order.fabricRequirementReview?['status']?.toString();
@@ -145,9 +206,10 @@ class OrderDashboardAlert {
     if (order.assignmentStatus == 'awaiting_customer_decision') {
       return OrderDashboardAlert(
         order: order,
-        title: 'Review your Tailor’s response',
-        message: 'Check the expected completion date and next steps.',
-        actionLabel: 'Review order',
+        title: 'Your Tailor accepted the order',
+        message:
+            'Review the total, any extra work, and the expected completion date.',
+        actionLabel: 'Review response',
       );
     }
 
@@ -173,6 +235,31 @@ class OrderDashboardAlert {
       );
     }
 
+    if (order.usesProductionAssignment &&
+        order.paymentStatus == PaymentStatus.fullyPaid &&
+        const ['assigned', 'in_transit'].contains(
+          order.outboundHandoverStatus,
+        ) &&
+        const [OrderStatus.readyForPickup, OrderStatus.outForDelivery].contains(
+          order.status,
+        )) {
+      return OrderDashboardAlert(
+        order: order,
+        title: 'Tailoring order ready for handover',
+        message:
+            'Your assigned Partner is preparing delivery. Show the handover PIN here when the order is handed over.',
+        actionLabel: 'Show handover PIN',
+        requiresHandoverPin: true,
+      );
+    }
+
     return null;
+  }
+
+  static String _formatAppointmentTime(DateTime appointment) {
+    final hour = appointment.hour % 12 == 0 ? 12 : appointment.hour % 12;
+    final minute = appointment.minute.toString().padLeft(2, '0');
+    final period = appointment.hour < 12 ? 'AM' : 'PM';
+    return '$hour:$minute $period';
   }
 }

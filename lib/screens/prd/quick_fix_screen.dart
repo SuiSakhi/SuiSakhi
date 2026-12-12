@@ -10,7 +10,6 @@ import '../../models/address_details.dart';
 import '../../models/prd_catalog.dart';
 import '../../services/garment_care_service.dart';
 import '../../services/quick_care_pricing_service.dart';
-import '../../services/order_service.dart';
 
 /// Customer booking flow for Quick Care & Home Services.
 ///
@@ -270,59 +269,9 @@ class _QuickFixScreenState extends State<QuickFixScreen> {
   }
 
   Future<void> _submit() async {
-    if (_loadingPricing) {
-      _showMessage('Pricing is loading. Please wait a moment and try again.');
-      return;
-    }
-    if (_isExpressSlot && !_sameDayExpressAvailable) {
-      setState(() => _slot = _slots[1]);
-      _showMessage(
-        'Same-day Express booking closes at 2pm. Please choose a next-day slot.',
-      );
-      return;
-    }
-    if (_selected.isEmpty) {
-      _showMessage('Choose at least one service to continue.');
-      return;
-    }
-    if (_needsQuote && _notes.text.trim().isEmpty) {
-      _showMessage('Describe the service you need a quote for.');
-      return;
-    }
-    if (_selectedAddress == null || _address.text.trim().isEmpty) {
-      _showMessage('Choose a saved address for the service visit.');
-      return;
-    }
-    if (!RegExp(r'^[1-9][0-9]{5}$').hasMatch(_pincode.text.trim())) {
-      _showMessage('Enter a valid 6-digit service PIN code.');
-      return;
-    }
-
-    setState(() => _submitting = true);
-    final id = await OrderService.createQuickFixOrder(
-      serviceIds: _selected.toList(),
-      estimatedTotal: _estimate,
-      partnerPayoutEstimate: _partnerEstimate,
-      pricingVersionId: _pricingVersionId,
-      notes: _notes.text.trim(),
-      slotLabel: _slot,
-      addressLine: _address.text.trim(),
-      addressId: _selectedAddressId,
-      landmark: _landmark.text.trim(),
-      pincode: _pincode.text.trim(),
-      express: _express || _isExpressSlot,
-      scheduledAt: _scheduledStartAt,
+    _showMessage(
+      'Quick Care & Home Services are coming soon in a future release. Please check back later.',
     );
-    if (!mounted) return;
-    setState(() => _submitting = false);
-    if (id != null) {
-      _showMessage(
-        'Quick Care request submitted. Payment is due after service.',
-      );
-      context.push('/orders?module=quickFix');
-    } else {
-      _showMessage('Sign in to submit a service request.');
-    }
   }
 
   void _showMessage(String message) {

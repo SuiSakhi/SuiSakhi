@@ -248,6 +248,83 @@ service cloud.firestore {
         ).data.adminUids;
     }
 
+    function fashionStoreDirectOrderValid(productId, orderId) {
+      let productPath = /databases/$(database)/documents/store_products/$(productId);
+      let product = get(productPath).data;
+      let productAfter = getAfter(productPath).data;
+      let order = request.resource.data;
+      let quantity = order.get('marketplaceQuantity', 0);
+      let unitPrice = product.get('discountPriceInr', null) == null
+        ? product.priceInr : product.discountPriceInr;
+      return productId is string
+        && productId.size() > 0
+        && order.get('marketplaceDirectOrder', false) == true
+        && order.get('marketplaceProductId', '') == productId
+        && order.orderModuleType == 'marketplace'
+        && order.status == 'pending'
+        && order.paymentStatus == 'unpaid'
+        && order.marketplaceOrderStatus == 'pending_partner_confirmation'
+        && product.status == 'published'
+        && product.get('fashionStoreEnabled', true) == true
+        && product.get('fashionStoreOrderMode', 'enquiry') == 'direct_order'
+        && quantity is int
+        && quantity >= product.minimumQuantity
+        && quantity <= product.stockQuantity
+        && unitPrice is number
+        && order.marketplaceUnitPrice == unitPrice
+        && order.price == unitPrice * quantity
+        && order.balanceAmount == order.price
+        && order.advanceAmount == 0
+        && order.marketplaceProductName == product.name
+        && order.marketplacePartnerAccountId == product.partnerAccountId
+        && order.marketplacePartnerProfileId == product.partnerProfileId
+        && order.marketplacePartnerName == product.sellerName
+        && order.marketplaceUnit == product.unit
+        && order.marketplaceCategoryId == product.categoryCode
+        && (order.get('marketplaceSize', null) == null
+          || product.sizes.hasAny([order.marketplaceSize]))
+        && (order.get('marketplaceColor', null) == null
+          || product.colors.hasAny([order.marketplaceColor]))
+        && productAfter.stockQuantity == product.stockQuantity - quantity
+        && productAfter.lastMarketplaceOrderId == orderId;
+    }
+
+    function fashionStoreEnquiryValid(productId) {
+      let product = get(
+        /databases/$(database)/documents/store_products/$(productId)
+      ).data;
+      return productId is string
+        && productId.size() > 0
+        && product.status == 'published'
+        && product.get('fashionStoreEnabled', true) == true
+        && product.get('fashionStoreOrderMode', 'enquiry') == 'enquiry';
+    }
+
+    function fashionStoreStockReservationValid(productId) {
+      let orderId = request.resource.data.get('lastMarketplaceOrderId', '');
+      let orderAfter = getAfter(
+        /databases/$(database)/documents/orders/$(orderId)
+      ).data;
+      return signedIn()
+        && orderId is string
+        && orderId.size() > 0
+        && resource.data.status == 'published'
+        && resource.data.get('fashionStoreEnabled', true) == true
+        && resource.data.get('fashionStoreOrderMode', 'enquiry') == 'direct_order'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'stockQuantity', 'lastMarketplaceOrderId', 'updatedAt'
+        ])
+        && request.resource.data.stockQuantity is int
+        && request.resource.data.stockQuantity >= 0
+        && request.resource.data.stockQuantity < resource.data.stockQuantity
+        && request.resource.data.updatedAt == request.time
+        && orderAfter.customerId == request.auth.uid
+        && orderAfter.marketplaceDirectOrder == true
+        && orderAfter.marketplaceProductId == productId
+        && orderAfter.marketplaceQuantity
+          == resource.data.stockQuantity - request.resource.data.stockQuantity;
+    }
+
     // Authorizes support staff only when their UID or verified phone is explicitly configured.
     function isConfiguredSupportAgent() {
       return signedIn()
@@ -276,6 +353,64 @@ service cloud.firestore {
               /databases/$(database)/documents/config/support
             ).data.supportPhones
           )
+        );
+    }
+
+    // Private order records are visible to their owner, assigned account,
+    // current offered Tailor, and configured operations staff. Account-level
+    // matching deliberately permits approved dual-role workspaces without
+    // requiring active-profile switching; state-changing callables still
+    // validate each role and canonical task assignment.
+    function isCurrentOrderAccount(accountId) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return signedIn()
+        && accountId is string
+        && exists(userPath)
+        && get(userPath).data.accountId == accountId;
+    }
+
+    function isCurrentOrderOffer(orderId) {
+      let statePath = /databases/$(database)/documents/order_assignment_state/$(orderId);
+      return exists(statePath)
+        && get(statePath).data.status == 'offered'
+        && get(statePath).data.activeCandidate is map
+        && isCurrentOrderAccount(get(statePath).data.activeCandidate.accountId);
+    }
+
+    function canReadOrderData(orderId, order) {
+      return order.get('customerId', null) == request.auth.uid
+        || order.get('customerUid', null) == request.auth.uid
+        || isConfiguredAdmin()
+        || isConfiguredSupportAgent()
+        || isCurrentOrderAccount(order.get('assignedTailorAccountId', null))
+        || isCurrentOrderAccount(order.get('measurementPartnerAccountId', null))
+        || isCurrentOrderAccount(order.get('inboundPickupPartnerAccountId', null))
+        || isCurrentOrderAccount(order.get('outboundHandoverPartnerAccountId', null))
+        || isCurrentOrderAccount(order.get('deliveryPartnerAccountId', null))
+        || isCurrentOrderAccount(order.get('assignedPartnerAccountId', null))
+        || isCurrentOrderAccount(order.get('quickCareAssignedPartnerAccountId', null))
+        || isCurrentOrderAccount(order.get('assignedQuickCarePartnerAccountId', null))
+        || isCurrentOrderAccount(order.get('quickCarePartnerAccountId', null))
+        || isCurrentOrderOffer(orderId);
+    }
+
+    function canReadOrderRecord(orderId) {
+      let orderPath = /databases/$(database)/documents/orders/$(orderId);
+      return signedIn()
+        && exists(orderPath)
+        && canReadOrderData(orderId, get(orderPath).data);
+    }
+
+    // Tailoring instruction history is more private than the general order
+    // record: only the Customer and assigned Tailor account may read it.
+    function canReadTailoringInstructionUpdates(orderId) {
+      let orderPath = /databases/$(database)/documents/orders/$(orderId);
+      return signedIn()
+        && exists(orderPath)
+        && (
+          get(orderPath).data.get('customerId', null) == request.auth.uid
+          || get(orderPath).data.get('customerUid', null) == request.auth.uid
+          || isCurrentOrderAccount(get(orderPath).data.get('assignedTailorAccountId', null))
         );
     }
 
@@ -1836,7 +1971,7 @@ service cloud.firestore {
     // PURPOSE: Customer creates must match their UID; production order updates are server-owned while legacy test orders retain current access.
     // =====================================================
     match /orders/{orderId} {
-      allow read: if signedIn();
+      allow read: if signedIn() && canReadOrderData(orderId, resource.data);
       allow create: if signedIn()
           && request.resource.data.customerId == request.auth.uid
           && !request.resource.data.keys().hasAny([
@@ -1849,6 +1984,23 @@ service cloud.firestore {
             'partnerPayoutPartnerProfileId',
             'partnerPayoutPartnerName'
           ])
+          && (
+            request.resource.data.get('marketplaceDirectOrder', false) == false
+            || (
+              request.resource.data.get('marketplaceDirectOrder', false) == true
+              && fashionStoreDirectOrderValid(
+                request.resource.data.get('marketplaceProductId', ''), orderId
+              )
+            )
+          )
+          && (
+            !request.resource.data.keys().hasAny([
+              'marketplaceEnquiryProductId'
+            ])
+            || fashionStoreEnquiryValid(
+              request.resource.data.marketplaceEnquiryProductId
+            )
+          )
           && (request.resource.data.orderModuleType != 'coreTailoring'
             || (request.resource.data.assignmentVersion == 'v1'
               && request.resource.data.assignmentStatus == 'searching'
@@ -1946,7 +2098,13 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.assignmentVersion != 'v1';
 
       match /events/{eventId} {
-        allow read: if signedIn();
+        allow read: if canReadOrderRecord(orderId);
+        allow write: if false;
+      }
+
+      // Message writes, revisions and acknowledgements are server-owned.
+      match /instruction_updates/{updateId} {
+        allow read: if canReadTailoringInstructionUpdates(orderId);
         allow write: if false;
       }
 
@@ -1981,12 +2139,16 @@ service cloud.firestore {
           && request.resource.data.pickupSlotsByGroup.size() <= 6
           && request.resource.data.pickupDatesByGroup is map
           && request.resource.data.pickupDatesByGroup.size() <= 6
+          && (!('checkoutRequestId' in request.resource.data)
+            || (request.resource.data.checkoutRequestId is string
+              && request.resource.data.checkoutRequestId.size() >= 16
+              && request.resource.data.checkoutRequestId.size() <= 128))
           && (request.resource.data.pickupAddressId == null
             || request.resource.data.pickupAddressId is string)
           && request.resource.data.updatedAt == request.time
           && request.resource.data.keys().hasOnly([
             'customerUid', 'accountId', 'profileId', 'schemaVersion', 'items',
-            'pickupAddressId', 'pickupSlotsByGroup', 'pickupDatesByGroup',
+            'checkoutRequestId', 'pickupAddressId', 'pickupSlotsByGroup', 'pickupDatesByGroup',
             'updatedAt'
           ]);
 
@@ -2252,6 +2414,11 @@ service cloud.firestore {
 
     // Assignment candidate lists and capacity reservations are server-only.
     match /order_assignment_state/{orderId} {
+      allow read, write: if false;
+    }
+    // Projection used only by Cloud Storage rules to authorize private
+    // tailoring instruction recordings. Admin SDK triggers maintain it.
+    match /order_instruction_media_access/{orderId} {
       allow read, write: if false;
     }
     match /order_tracking_codes/{trackingId} {
@@ -2753,6 +2920,9 @@ service cloud.firestore {
           'fabricComposition',
           'fabricWidth',
           'minimumQuantity',
+          'fashionStoreEnabled',
+          'fashionStoreOrderMode',
+          'lastMarketplaceOrderId',
           'sizes',
           'colors',
           'images',
@@ -2820,6 +2990,17 @@ service cloud.firestore {
         && request.resource.data.unit in ['piece', 'metre']
         && request.resource.data.minimumQuantity is int
         && request.resource.data.minimumQuantity > 0
+        && request.resource.data.get('fashionStoreEnabled', true)
+            == get(
+              /databases/$(database)/documents/accounts/$(request.resource.data.partnerAccountId)
+                /profiles/$(request.resource.data.partnerProfileId)
+            ).data.get('fashionStoreEnabled', true)
+        && request.resource.data.get('fashionStoreOrderMode', 'enquiry')
+            == get(
+              /databases/$(database)/documents/accounts/$(request.resource.data.partnerAccountId)
+                /profiles/$(request.resource.data.partnerProfileId)
+            ).data.get('fashionStoreOrderMode', 'enquiry')
+        && request.resource.data.get('lastMarketplaceOrderId', null) == null
         && request.resource.data.sizes is list
         && request.resource.data.colors is list
         && request.resource.data.images is list
@@ -2828,6 +3009,7 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
 
       allow update: if isConfiguredAdmin()
+        || fashionStoreStockReservationValid(productId)
         || (
           signedIn()
           && resource.data.createdByUid == request.auth.uid
@@ -2840,6 +3022,12 @@ service cloud.firestore {
           && request.resource.data.partnerProfileId
               == resource.data.partnerProfileId
           && request.resource.data.partnerType == resource.data.partnerType
+          && request.resource.data.get('fashionStoreEnabled', true)
+              == resource.data.get('fashionStoreEnabled', true)
+          && request.resource.data.get('fashionStoreOrderMode', 'enquiry')
+              == resource.data.get('fashionStoreOrderMode', 'enquiry')
+          && request.resource.data.get('lastMarketplaceOrderId', null)
+              == resource.data.get('lastMarketplaceOrderId', null)
           && request.resource.data.createdByUid == resource.data.createdByUid
           && request.resource.data.createdAt == resource.data.createdAt
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -2858,6 +3046,9 @@ service cloud.firestore {
             'fabricComposition',
             'fabricWidth',
             'minimumQuantity',
+            'fashionStoreEnabled',
+            'fashionStoreOrderMode',
+            'lastMarketplaceOrderId',
             'sizes',
             'colors',
             'images',
