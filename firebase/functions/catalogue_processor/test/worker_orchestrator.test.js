@@ -4,6 +4,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const sharp = require("sharp");
 
+process.env.FIREBASE_STORAGE_BUCKET = "suisakhitest.firebasestorage.app";
+
 const { runCatalogueWorker } = require("../worker_orchestrator");
 
 const ORIGINAL_PATH =

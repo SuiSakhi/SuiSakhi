@@ -1,23 +1,50 @@
 const admin = require("firebase-admin");
 
-function getDefaultStorageBucket() {
+function readRuntimeConfig(environment = process.env) {
   let runtimeConfig = {};
   try {
-    runtimeConfig = JSON.parse(process.env.FIREBASE_CONFIG || "{}");
+    runtimeConfig = JSON.parse(environment.FIREBASE_CONFIG || "{}");
   } catch (_) {
     runtimeConfig = {};
   }
+  return runtimeConfig;
+}
 
-  const appOptions = admin.app().options || {};
+function resolveDefaultStorageBucketName({
+  appOptions = {},
+  runtimeConfig = {},
+  environment = process.env,
+} = {}) {
   const projectId = appOptions.projectId || runtimeConfig.projectId ||
-    process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT;
+    environment.GCLOUD_PROJECT || environment.GCP_PROJECT;
   const bucketName = appOptions.storageBucket || runtimeConfig.storageBucket ||
-    process.env.FIREBASE_STORAGE_BUCKET ||
+    environment.FIREBASE_STORAGE_BUCKET ||
     (projectId ? `${projectId}.firebasestorage.app` : "");
   if (!bucketName) {
     throw new Error("Firebase Storage bucket is not configured for this project.");
   }
+  return bucketName;
+}
+
+function getConfiguredStorageBucketName(environment = process.env) {
+  return resolveDefaultStorageBucketName({
+    runtimeConfig: readRuntimeConfig(environment),
+    environment,
+  });
+}
+
+function getDefaultStorageBucket() {
+  const appOptions = admin.app().options || {};
+  const runtimeConfig = readRuntimeConfig();
+  const bucketName = resolveDefaultStorageBucketName({
+    appOptions,
+    runtimeConfig,
+  });
   return admin.storage().bucket(bucketName);
 }
 
-module.exports = {getDefaultStorageBucket};
+module.exports = {
+  getConfiguredStorageBucketName,
+  getDefaultStorageBucket,
+  resolveDefaultStorageBucketName,
+};

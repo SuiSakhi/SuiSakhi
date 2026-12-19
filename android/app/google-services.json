@@ -1,21 +1,21 @@
 {
   "project_info": {
-    "project_number": "867714366330",
-    "project_id": "suisakhitest",
-    "storage_bucket": "suisakhitest.firebasestorage.app"
+    "project_number": "676114589398",
+    "project_id": "suisakhi-uat",
+    "storage_bucket": "suisakhi-uat.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:867714366330:android:95c9011715a3b2244ef4c3",
+        "mobilesdk_app_id": "1:676114589398:android:46a742c6184da1fd044b77",
         "android_client_info": {
-          "package_name": "com.suisakhi.app"
+          "package_name": "com.suisakhi.app.uat"
         }
       },
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyAjUXJx47QbY7MjWzK9AhpFibkcHOFno5s"
+          "current_key": "AIzaSyA6Y90rLU0n9ajWCerMbRmxdjldbWTTE9M"
         }
       ],
       "services": {

@@ -3,7 +3,9 @@
     "rules": "firebase/firestore.rules",
     "indexes": "firestore.indexes.json"
   },
-  "storage": { "rules": "firebase/storage.rules" },
+  "storage": {
+    "rules": "firebase/storage.rules"
+  },
   "functions": [
     {
       "source": "firebase/functions",
@@ -20,27 +22,35 @@
     "platforms": {
       "android": {
         "default": {
-          "projectId": "suisakhitest",
-          "appId": "1:867714366330:android:95c9011715a3b2244ef4c3",
+          "projectId": "suisakhi-uat",
+          "appId": "1:676114589398:android:46a742c6184da1fd044b77",
           "fileOutput": "android/app/google-services.json"
         }
       },
       "dart": {
         "lib/firebase_options.dart": {
-          "projectId": "suisakhitest",
+          "projectId": "suisakhi-uat",
           "configurations": {
-            "android": "1:867714366330:android:95c9011715a3b2244ef4c3",
-            "web": "1:867714366330:web:83c68346ec56bb214ef4c3"
+            "android": "1:676114589398:android:46a742c6184da1fd044b77",
+            "web": "1:676114589398:web:5e7d83994a8183dc044b77"
           }
         }
       }
     }
   },
   "emulators": {
-    "auth": { "port": 9099 },
-    "functions": { "port": 5001 },
-    "firestore": { "port": 8080 },
-    "storage": { "port": 9199 },
+    "auth": {
+      "port": 9099
+    },
+    "functions": {
+      "port": 5001
+    },
+    "firestore": {
+      "port": 8080
+    },
+    "storage": {
+      "port": 9199
+    },
     "singleProjectMode": true
   }
 }

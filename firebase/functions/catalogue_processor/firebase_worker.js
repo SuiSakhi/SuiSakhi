@@ -8,8 +8,9 @@ const {
 const { createProcessingRunStore } = require("./processing_run_store");
 
 const { runCatalogueWorker } = require("./worker_orchestrator");
+const { getConfiguredStorageBucketName } = require("../storage_bucket");
 
-const TARGET_BUCKET = "suisakhitest.firebasestorage.app";
+const TARGET_BUCKET = getConfiguredStorageBucketName();
 
 const TARGET_REGION = "us-east1";
 

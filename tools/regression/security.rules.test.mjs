@@ -135,6 +135,22 @@ function getStorageUrl(uid, path, phone) {
   return user(uid, phone).storage().ref(path).getDownloadURL();
 }
 
+test('signed-in customers can save their own profile and load role configuration', async () => {
+  const customerDb = user('profile-owner-uid').firestore();
+  const strangerDb = user('profile-stranger-uid').firestore();
+
+  await assertSucceeds(customerDb.doc('users/profile-owner-uid').set({
+    name: 'UAT Customer',
+    role: 'customer',
+  }));
+  await assertSucceeds(customerDb.doc('users/profile-owner-uid').get());
+  await assertSucceeds(customerDb.doc('config/admin').get());
+  await assertFails(strangerDb.doc('users/profile-owner-uid').get());
+  await assertFails(strangerDb.doc('users/profile-owner-uid').set({
+    role: 'owner',
+  }));
+});
+
 test('Firestore order reads are scoped to the customer, assigned partner, current offer, and operations staff', async () => {
   const owner = user('customer-uid').firestore();
   const stranger = user('stranger-uid').firestore();

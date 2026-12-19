@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import '../../core/app_state.dart';
 import 'app_pin.dart';
 import '../../core/constants/app_colors.dart';
@@ -24,6 +24,31 @@ void _logLoginTiming(String phase, Stopwatch timer) {
     '[LoginTiming] utc=${DateTime.now().toUtc().toIso8601String()} '
     'elapsedMs=${timer.elapsedMilliseconds} phase=$phase',
   );
+}
+
+// The MSG91 functions are deployed for UAT only. Other projects retain
+// their existing Firebase Phone Auth flow.
+bool get _useUatMsg91 => Firebase.app().options.projectId == 'suisakhi-uat';
+
+String _formatMsg91Error(
+  FirebaseFunctionsException e, {
+  bool verifying = false,
+}) {
+  switch (e.code) {
+    case 'invalid-argument':
+      return verifying
+          ? 'The code is invalid or expired. Try again or request a new code.'
+          : 'Enter a valid Indian mobile number.';
+    case 'failed-precondition':
+      return 'This code has expired or is unavailable. Request a new code.';
+    case 'resource-exhausted':
+      return 'Too many requests. Please wait before trying again.';
+    case 'unauthenticated':
+    case 'permission-denied':
+      return 'Verification is unavailable for this app or account. Contact support.';
+    default:
+      return 'Could not reach the verification service. Check your connection and try again later.';
+  }
 }
 
 String _formatPhoneVerifyError(FirebaseAuthException e) {
@@ -48,12 +73,8 @@ String _formatPhoneVerifyError(FirebaseAuthException e) {
     case 'missing-phone-number':
       return 'Enter a valid phone number.';
     case 'too-many-requests':
-      // Firebase often returns the real reason (device block, abuse protection).
-      if (e.message != null && e.message!.trim().isNotEmpty) {
-        return e.message!.trim();
-      }
-      return 'Too many attempts. Firebase may temporarily block this device. Wait several hours, '
-          'try another device or network, or add a test phone number in Firebase Console.';
+      return 'We can’t send a sign-in code right now. Your account is not locked. '
+          'Please wait before trying again. If you need urgent access, contact SuiSakhi support.';
     case 'internal-error':
       if (e.message != null && e.message!.trim().isNotEmpty) {
         return 'Phone verification hit a temporary authentication error. Please wait a moment and try again. '
@@ -120,11 +141,23 @@ class _PhoneAuthFlowModel extends ChangeNotifier {
   final otpController = TextEditingController();
 
   String? verificationId;
+  String? msg91ChallengeId;
+  int? forceResendingToken;
   bool otpStep = false;
   bool loading = false;
   bool flowActive = false;
+  // Increment to invalidate callbacks from an earlier phone-number attempt.
+  int requestGeneration = 0;
+  int beginRequest() => ++requestGeneration;
+  void invalidateRequest() {
+    requestGeneration++;
+    cancelVerificationFailDebounce();
+  }
+
   String? error;
   String phoneDisplay = '';
+  int resendCooldownSeconds = 0;
+  int requestCooldownSeconds = 0;
 
   /// Set when user taps Send OTP (used after sign-in for profile name).
   String collectedDisplayName = '';
@@ -135,12 +168,16 @@ class _PhoneAuthFlowModel extends ChangeNotifier {
   bool resetPinAfterOtp = false;
   bool _disposed = false;
   Timer? _verificationFailDebounce;
+  Timer? _resendCooldownTimer;
+  Timer? _requestCooldownTimer;
 
   bool get alive => !_disposed;
 
   @override
   void dispose() {
     _verificationFailDebounce?.cancel();
+    _resendCooldownTimer?.cancel();
+    _requestCooldownTimer?.cancel();
     nameController.dispose();
     phoneController.dispose();
     otpController.dispose();
@@ -160,20 +197,25 @@ class _PhoneAuthFlowModel extends ChangeNotifier {
     _verificationFailDebounce = Timer(const Duration(milliseconds: 500), () {
       _verificationFailDebounce = null;
       if (_disposed) return;
-      if (otpStep) return;
       setFailed(message);
     });
   }
 
   void reset() {
     if (_disposed) return;
-    cancelVerificationFailDebounce();
+    invalidateRequest();
     verificationId = null;
+    msg91ChallengeId = null;
+    forceResendingToken = null;
     otpStep = false;
     loading = false;
     flowActive = false;
     error = null;
     phoneDisplay = '';
+    _resendCooldownTimer?.cancel();
+    resendCooldownSeconds = 0;
+    _requestCooldownTimer?.cancel();
+    requestCooldownSeconds = 0;
     collectedDisplayName = '';
     nameController.clear();
     phoneController.clear();
@@ -204,6 +246,10 @@ class _PhoneAuthFlowModel extends ChangeNotifier {
 
   void backToPhoneInput() {
     if (_disposed) return;
+    invalidateRequest();
+    verificationId = null;
+    msg91ChallengeId = null;
+    forceResendingToken = null;
     otpStep = false;
     error = null;
     notifyListeners();
@@ -217,18 +263,75 @@ class _PhoneAuthFlowModel extends ChangeNotifier {
 
   /// Firebase may invoke [codeSent] during layout/build; notify immediately and
   /// again after the frame so the pushed route always repaints.
-  void setCodeSent(String id) {
+  void setCodeSent(String id, int? resendToken, {bool msg91 = false}) {
     if (_disposed) return;
     cancelVerificationFailDebounce();
-    verificationId = id;
+    // Do not clear a server-side rate-limit cooldown on a late callback.
+    verificationId = msg91 ? null : id;
+    msg91ChallengeId = msg91 ? id : null;
+    forceResendingToken = resendToken;
     otpStep = true;
     loading = false;
     error = null;
+    startResendCooldown();
     notifyListeners();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_disposed) return;
       notifyListeners();
     });
+  }
+
+  void startResendCooldown() {
+    if (_disposed) return;
+    _resendCooldownTimer?.cancel();
+    resendCooldownSeconds = const Duration(minutes: 3).inSeconds;
+    _resendCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
+      if (resendCooldownSeconds <= 1) {
+        resendCooldownSeconds = 0;
+        timer.cancel();
+        _resendCooldownTimer = null;
+      } else {
+        resendCooldownSeconds--;
+      }
+      notifyListeners();
+    });
+  }
+
+  String get resendCooldownLabel {
+    final minutes = resendCooldownSeconds ~/ 60;
+    final seconds = resendCooldownSeconds % 60;
+    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  void startRequestCooldown() {
+    if (_disposed) return;
+    _requestCooldownTimer?.cancel();
+    requestCooldownSeconds = const Duration(minutes: 5).inSeconds;
+    _requestCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_disposed) {
+        timer.cancel();
+        return;
+      }
+      if (requestCooldownSeconds <= 1) {
+        requestCooldownSeconds = 0;
+        timer.cancel();
+        _requestCooldownTimer = null;
+      } else {
+        requestCooldownSeconds--;
+      }
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  String get requestCooldownLabel {
+    final minutes = requestCooldownSeconds ~/ 60;
+    final seconds = requestCooldownSeconds % 60;
+    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
   }
 }
 
@@ -437,11 +540,14 @@ class _LoginScreenState extends State<LoginScreen> {
     _phoneVerifyWatchdog = Timer(const Duration(seconds: 130), () {
       _logLoginTiming('otp_request.watchdog_timeout', timer);
       if (!_phoneAuthModel.alive) return;
-      if (_phoneAuthModel.otpStep || !_phoneAuthModel.loading) return;
+      if (!_phoneAuthModel.loading) return;
+      // A resend can also stall while the OTP screen is open. Ignore late
+      // callbacks from this request and leave the existing code usable.
+      _phoneAuthModel.invalidateRequest();
+      _phoneAuthModel.startRequestCooldown();
       _phoneAuthModel.setFailed(
-        'No response from Firebase after 2 minutes. Check: SMS quota (Spark plan ~10/day), '
-        'Firebase Console → Authentication → Phone → test numbers, App Check not blocking Auth, '
-        'and complete reCAPTCHA in the browser.',
+        'Phone verification is taking too long. Complete any browser verification and check your connection. '
+        'Avoid repeated SMS requests; try again later or contact support.',
       );
     });
   }
@@ -714,34 +820,15 @@ class _LoginScreenState extends State<LoginScreen> {
           ? context
           : suiSakhiRootNavigatorKey.currentContext;
       if (navCtx0 != null && navCtx0.mounted) {
-        final pid = Firebase.app().options.projectId.trim();
-        final rulesUri = pid.isEmpty
-            ? null
-            : Uri.parse(
-                'https://console.firebase.google.com/project/$pid/firestore/rules',
-              );
         ScaffoldMessenger.of(navCtx0).showSnackBar(
           SnackBar(
             duration: const Duration(seconds: 12),
             content: Text(
               e.code == 'permission-denied'
-                  ? 'Signed in, but Firestore blocked saving your profile. '
-                        'Publish rules for users/{userId} (see firebase/firestore.rules).'
+                  ? 'You are signed in, but your profile could not sync. Please try again shortly. '
+                        'If this continues, contact SuiSakhi support.'
                   : 'Could not save profile: ${e.message ?? e.code}',
             ),
-            action: rulesUri != null && e.code == 'permission-denied'
-                ? SnackBarAction(
-                    label: 'Rules',
-                    onPressed: () async {
-                      if (await canLaunchUrl(rulesUri)) {
-                        await launchUrl(
-                          rulesUri,
-                          mode: LaunchMode.externalApplication,
-                        );
-                      }
-                    },
-                  )
-                : null,
           ),
         );
       }
@@ -1003,10 +1090,21 @@ class _LoginScreenState extends State<LoginScreen> {
     await _signInWithPhoneCredential(credential);
   }
 
-  Future<void> _sendPhoneFlowOtp() async {
+  Future<void> _sendPhoneFlowOtp({bool resend = false}) async {
     // Lock synchronously before any network lookup. This blocks a fast double
     // tap/keyboard submit from starting a second Firebase SMS request.
     if (_phoneAuthModel.loading) return;
+    if (_phoneAuthModel.requestCooldownSeconds > 0 ||
+        _phoneAuthModel.resendCooldownSeconds > 0) {
+      return;
+    }
+    if (resend &&
+        (!_phoneAuthModel.otpStep ||
+            _phoneAuthModel.resendCooldownSeconds > 0)) {
+      return;
+    }
+    if (resend) _phoneAuthModel.startResendCooldown();
+    final requestGeneration = _phoneAuthModel.beginRequest();
     _phoneAuthModel.setLoading(true);
     final timer = Stopwatch()..start();
     _logLoginTiming('otp_request.start', timer);
@@ -1046,12 +1144,19 @@ class _LoginScreenState extends State<LoginScreen> {
     final nameCtrl = _phoneAuthModel.nameController;
     final phoneCtrl = _phoneAuthModel.phoneController;
     final raw = phoneCtrl.text.trim().replaceAll(RegExp(r'\s+'), '');
-    if (raw.length < 10) {
-      _phoneAuthModel.setFailed('Enter a valid phone number (10+ digits)');
+    // Accept a 10-digit Indian mobile, +91 followed by 10 digits, or a
+    // properly formed international E.164 number. Reject accidental +91+91.
+    final indianLocal = RegExp(r'^[6-9][0-9]{9}$').hasMatch(raw);
+    final indianE164 = RegExp(r'^\+91[6-9][0-9]{9}$').hasMatch(raw);
+    final international = RegExp(r'^\+[1-9][0-9]{7,14}$').hasMatch(raw);
+    if (!indianLocal && !indianE164 && !international) {
+      _phoneAuthModel.setFailed(
+        'Enter a valid mobile number with country code.',
+      );
       return;
     }
-    final e164 = raw.startsWith('+') ? raw : '+91$raw';
-    final display = raw.startsWith('+') ? raw : '+91$raw';
+    final e164 = indianLocal ? '+91$raw' : raw;
+    final display = e164;
 
     _phoneAuthModel.clearError();
     _phoneAuthModel.flowActive = true;
@@ -1064,14 +1169,62 @@ class _LoginScreenState extends State<LoginScreen> {
     _phoneAuthModel.collectedDisplayName = name;
     _phoneAuthModel.phoneDisplay = display;
 
+    if (_useUatMsg91) {
+      if (!RegExp(r'^\+91[6-9][0-9]{9}$').hasMatch(e164)) {
+        _cancelPhoneWatchdog();
+        _phoneAuthModel.setFailed('Enter a valid Indian mobile number.');
+        return;
+      }
+      try {
+        _logLoginTiming('otp_request.msg91.start', timer);
+        final result = await FirebaseFunctions.instanceFor(
+          region: 'us-central1',
+        ).httpsCallable('otpPlanBStart').call(<String, dynamic>{'phone': e164});
+        if (requestGeneration != _phoneAuthModel.requestGeneration) return;
+        final data = result.data;
+        final id = data is Map ? data['challengeId'] : null;
+        if (id is! String || id.isEmpty) {
+          throw StateError('Missing verification challenge');
+        }
+        _cancelPhoneWatchdog();
+        _phoneAuthModel.otpController.clear();
+        _phoneAuthModel.setCodeSent(id, null, msg91: true);
+        _logLoginTiming('otp_request.msg91.sent', timer);
+      } on FirebaseFunctionsException catch (e) {
+        if (requestGeneration != _phoneAuthModel.requestGeneration) return;
+        if (kDebugMode) debugPrint('[MSG91] Start failed: ${e.code}');
+        _cancelPhoneWatchdog();
+        if (resend) _phoneAuthModel.backToPhoneInput();
+        if (e.code == 'resource-exhausted' ||
+            e.code == 'unavailable' ||
+            e.code == 'deadline-exceeded') {
+          _phoneAuthModel.startRequestCooldown();
+        }
+        _phoneAuthModel.setFailed(_formatMsg91Error(e));
+      } catch (_) {
+        if (requestGeneration != _phoneAuthModel.requestGeneration) return;
+        _cancelPhoneWatchdog();
+        if (resend) _phoneAuthModel.backToPhoneInput();
+        _phoneAuthModel.startRequestCooldown();
+        _phoneAuthModel.setFailed(
+          'Could not start verification. Please wait and try again.',
+        );
+      }
+      return;
+    }
+
     try {
       _logLoginTiming('otp_request.firebase_verify.start', timer);
       await FirebaseAuth.instance.verifyPhoneNumber(
         phoneNumber: e164,
         timeout: const Duration(seconds: 120),
+        forceResendingToken: resend
+            ? _phoneAuthModel.forceResendingToken
+            : null,
         // Android instant verification — auto sign-in. On iOS always show OTP (avoids
         // rare plugin/callback ordering that completes before the OTP UI paints).
         verificationCompleted: (credential) async {
+          if (requestGeneration != _phoneAuthModel.requestGeneration) return;
           _logLoginTiming('otp_request.auto_verification_completed', timer);
           _cancelPhoneWatchdog();
           if (!_phoneAuthModel.alive) return;
@@ -1081,27 +1234,33 @@ class _LoginScreenState extends State<LoginScreen> {
           await _completePhoneSignIn(credential);
         },
         verificationFailed: (e) {
+          if (requestGeneration != _phoneAuthModel.requestGeneration) return;
           _logLoginTiming('otp_request.verification_failed', timer);
           debugPrint(
             '[PhoneAuth] verificationFailed code=${e.code}; '
             'message=${e.message}',
           );
           _cancelPhoneWatchdog();
+          if (e.code == 'too-many-requests') {
+            _phoneAuthModel.startRequestCooldown();
+          }
 
           _phoneAuthModel.debouncedVerificationFailed(
             _formatPhoneVerifyError(e),
           );
         },
         // Do NOT gate on LoginScreen mounted — it can be false during GoRouter URL returns.
-        codeSent: (verificationId, _) {
+        codeSent: (verificationId, resendToken) {
+          if (requestGeneration != _phoneAuthModel.requestGeneration) return;
           _logLoginTiming('otp_request.code_sent', timer);
           _cancelPhoneWatchdog();
           if (kDebugMode) {
             debugPrint('[PhoneAuth] codeSent verificationId received');
           }
-          _phoneAuthModel.setCodeSent(verificationId);
+          _phoneAuthModel.setCodeSent(verificationId, resendToken);
         },
         codeAutoRetrievalTimeout: (verificationId) {
+          if (requestGeneration != _phoneAuthModel.requestGeneration) return;
           _logLoginTiming('otp_request.auto_retrieval_timeout', timer);
           if (kDebugMode) {
             debugPrint('[PhoneAuth] codeAutoRetrievalTimeout');
@@ -1111,6 +1270,7 @@ class _LoginScreenState extends State<LoginScreen> {
       );
       _logLoginTiming('otp_request.firebase_verify.returned', timer);
     } catch (e) {
+      if (requestGeneration != _phoneAuthModel.requestGeneration) return;
       _logLoginTiming('otp_request.firebase_verify.threw', timer);
       _cancelPhoneWatchdog();
       _phoneAuthModel.cancelVerificationFailDebounce();
@@ -1126,19 +1286,60 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_phoneAuthModel.loading) return;
     final timer = Stopwatch()..start();
     _logLoginTiming('otp_submit.start', timer);
-    final vid = _phoneAuthModel.verificationId;
+    final vid = _useUatMsg91
+        ? _phoneAuthModel.msg91ChallengeId
+        : _phoneAuthModel.verificationId;
     final otpCtrl = _phoneAuthModel.otpController;
     if (vid == null) {
       _phoneAuthModel.setFailed('No verification in progress. Send OTP again.');
       return;
     }
     final code = otpCtrl.text.trim();
-    if (code.length != 6) {
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(code)) {
       _phoneAuthModel.setFailed('Enter the 6-digit OTP');
       return;
     }
     _phoneAuthModel.clearError();
     _phoneAuthModel.setLoading(true);
+    if (_useUatMsg91) {
+      final generation = _phoneAuthModel.beginRequest();
+      try {
+        final result =
+            await FirebaseFunctions.instanceFor(region: 'us-central1')
+                .httpsCallable('otpPlanBVerify')
+                .call(<String, dynamic>{'challengeId': vid, 'otp': code});
+        if (generation != _phoneAuthModel.requestGeneration) return;
+        final data = result.data;
+        final token = data is Map ? data['token'] : null;
+        if (token is! String || token.isEmpty) {
+          throw StateError('Missing sign-in token');
+        }
+        final credential = await FirebaseAuth.instance.signInWithCustomToken(
+          token,
+        );
+        final user = credential.user;
+        if (user == null) throw StateError('Missing signed-in user');
+        _logLoginTiming('otp_submit.msg91.signed_in', timer);
+        await _finishPhoneSignIn(user, timer);
+      } on FirebaseFunctionsException catch (e) {
+        if (generation != _phoneAuthModel.requestGeneration) return;
+        if (kDebugMode) debugPrint('[MSG91] Verify failed: ${e.code}');
+        if (e.code == 'failed-precondition') {
+          _phoneAuthModel.backToPhoneInput();
+        }
+        _phoneAuthModel.setFailed(_formatMsg91Error(e, verifying: true));
+      } on FirebaseAuthException catch (e) {
+        if (generation != _phoneAuthModel.requestGeneration) return;
+        _phoneAuthModel.backToPhoneInput();
+        _phoneAuthModel.setFailed(_formatPhoneVerifyError(e));
+      } catch (_) {
+        if (generation != _phoneAuthModel.requestGeneration) return;
+        _phoneAuthModel.setFailed(
+          'Could not complete sign-in. Request a new code if needed.',
+        );
+      }
+      return;
+    }
     try {
       final credential = PhoneAuthProvider.credential(
         verificationId: vid,
@@ -1164,11 +1365,17 @@ class _LoginScreenState extends State<LoginScreen> {
     const fieldScrollPad = EdgeInsets.only(bottom: 100);
 
     Widget primaryButton() {
+      final waitingToRetry =
+          !m.otpStep &&
+          (m.requestCooldownSeconds > 0 || m.resendCooldownSeconds > 0);
+      final phoneRetryLabel = m.requestCooldownSeconds > 0
+          ? 'Wait at least ${m.requestCooldownLabel}'
+          : 'Send again in ${m.resendCooldownLabel}';
       return SizedBox(
         width: double.infinity,
         height: 48,
         child: ElevatedButton(
-          onPressed: m.loading
+          onPressed: m.loading || waitingToRetry
               ? null
               : () {
                   if (m.otpStep) {
@@ -1194,7 +1401,11 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 )
               : Text(
-                  m.otpStep ? 'Verify & Sign In' : 'Send OTP',
+                  waitingToRetry
+                      ? phoneRetryLabel
+                      : m.otpStep
+                      ? 'Verify & Sign In'
+                      : 'Send OTP',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w600,
@@ -1450,6 +1661,29 @@ class _LoginScreenState extends State<LoginScreen> {
                     if (!m.loading) _verifyPhoneFlowOtp();
                   },
                 ),
+                const SizedBox(height: 8),
+                Center(
+                  child: m.requestCooldownSeconds > 0
+                      ? Text(
+                          'Wait at least ${m.requestCooldownLabel} before trying again',
+                          style: AppTextStyles.bodySmall.copyWith(
+                            color: AppColors.textSecondary,
+                          ),
+                        )
+                      : m.resendCooldownSeconds > 0
+                      ? Text(
+                          'Resend OTP in ${m.resendCooldownLabel}',
+                          style: AppTextStyles.bodySmall.copyWith(
+                            color: AppColors.textSecondary,
+                          ),
+                        )
+                      : TextButton(
+                          onPressed: m.loading
+                              ? null
+                              : () => _sendPhoneFlowOtp(resend: true),
+                          child: const Text('Resend OTP'),
+                        ),
+                ),
               ],
               if (!m.loading && m.error != null) ...[
                 const SizedBox(height: 8),
@@ -1548,44 +1782,7 @@ class _LoginScreenState extends State<LoginScreen> {
         _phoneAuthModel.setLoading(false);
         return;
       }
-      if (kAppPinEnabled) {
-        final resetPin = _kPhoneAuthFlowModel.resetPinAfterOtp;
-        _logLoginTiming('credential_sign_in.local_pin_check.start', timer);
-        final hasPin = await AppPinStore.hasPin(user.uid);
-        _logLoginTiming('credential_sign_in.local_pin_check.done', timer);
-        if (resetPin || !hasPin) {
-          final saved = await suiSakhiRootNavigatorKey.currentState?.push<bool>(
-            MaterialPageRoute<bool>(
-              builder: (_) =>
-                  PinSetupScreen(uid: user.uid, replacing: resetPin),
-            ),
-          );
-          if (saved != true) {
-            await FirebaseAuth.instance.signOut();
-            _phoneAuthModel.setFailed(
-              'PIN setup was not completed. Please sign in again.',
-            );
-            return;
-          }
-        }
-      } else {
-        _logLoginTiming('credential_sign_in.local_pin_check.skipped', timer);
-      }
-      _kPhoneAuthFlowModel.resetPinAfterOtp = false;
-      final partnerEntry = _kPhoneAuthFlowModel.partnerEntry;
-      _logLoginTiming('credential_sign_in.post_login.start', timer);
-      await _handleSignedInUser(
-        user,
-        partnerEntry: partnerEntry,
-        displayNameOverride:
-            _kPhoneAuthFlowModel.collectedDisplayName.trim().isEmpty
-            ? null
-            : _kPhoneAuthFlowModel.collectedDisplayName.trim(),
-      );
-      _kPhoneAuthFlowModel.partnerEntry = false;
-      _kPhoneAuthFlowModel.flowActive = false;
-      _kPhoneAuthFlowModel.setLoading(false);
-      _logLoginTiming('credential_sign_in.complete', timer);
+      await _finishPhoneSignIn(user, timer);
     } on FirebaseAuthException catch (e) {
       _logLoginTiming('credential_sign_in.firebase_failed', timer);
       _phoneAuthModel.setFailed(_formatPhoneVerifyError(e));
@@ -1593,6 +1790,46 @@ class _LoginScreenState extends State<LoginScreen> {
       _logLoginTiming('credential_sign_in.failed', timer);
       _phoneAuthModel.setFailed('Sign-in failed: $e');
     }
+  }
+
+  Future<void> _finishPhoneSignIn(User user, Stopwatch timer) async {
+    if (kAppPinEnabled) {
+      final resetPin = _kPhoneAuthFlowModel.resetPinAfterOtp;
+      _logLoginTiming('credential_sign_in.local_pin_check.start', timer);
+      final hasPin = await AppPinStore.hasPin(user.uid);
+      _logLoginTiming('credential_sign_in.local_pin_check.done', timer);
+      if (resetPin || !hasPin) {
+        final saved = await suiSakhiRootNavigatorKey.currentState?.push<bool>(
+          MaterialPageRoute<bool>(
+            builder: (_) => PinSetupScreen(uid: user.uid, replacing: resetPin),
+          ),
+        );
+        if (saved != true) {
+          await FirebaseAuth.instance.signOut();
+          _phoneAuthModel.setFailed(
+            'PIN setup was not completed. Please sign in again.',
+          );
+          return;
+        }
+      }
+    } else {
+      _logLoginTiming('credential_sign_in.local_pin_check.skipped', timer);
+    }
+    _kPhoneAuthFlowModel.resetPinAfterOtp = false;
+    final partnerEntry = _kPhoneAuthFlowModel.partnerEntry;
+    _logLoginTiming('credential_sign_in.post_login.start', timer);
+    await _handleSignedInUser(
+      user,
+      partnerEntry: partnerEntry,
+      displayNameOverride:
+          _kPhoneAuthFlowModel.collectedDisplayName.trim().isEmpty
+          ? null
+          : _kPhoneAuthFlowModel.collectedDisplayName.trim(),
+    );
+    _kPhoneAuthFlowModel.partnerEntry = false;
+    _kPhoneAuthFlowModel.flowActive = false;
+    _kPhoneAuthFlowModel.setLoading(false);
+    _logLoginTiming('credential_sign_in.complete', timer);
   }
 
   // ── Build ────────────────────────────────────────────────────────────────
