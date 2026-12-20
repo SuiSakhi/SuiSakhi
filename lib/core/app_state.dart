@@ -1,3 +1,4 @@
+import '../services/workspace_callable.dart';
 import 'dart:async' show unawaited;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -688,7 +689,9 @@ class AppState extends ChangeNotifier {
   }
 
   /// Looks up generated accountId from mobile_accounts/{safeMobileKey}.
-  Future<String?> fetchAccountIdForMobile(String mobileE164) async {
+  Future<String?> fetchAccountIdForMobile(
+    String mobileE164, {bool rethrowOnError = false}
+  ) async {
     try {
       final safeMobileKey = mobileAccountDocId(mobileE164);
       final doc = await _db
@@ -704,6 +707,7 @@ class AppState extends ChangeNotifier {
       if (accountId == null || accountId.isEmpty) return null;
       return accountId;
     } catch (_) {
+      if (rethrowOnError) rethrow;
       return null;
     }
   }
@@ -712,8 +716,9 @@ class AppState extends ChangeNotifier {
   ///
   /// Customer profile is always sorted first.
   Future<List<Map<String, dynamic>>> fetchActiveProfilesForAccount(
-    String accountId,
-  ) async {
+    String accountId, {
+    bool rethrowOnError = false,
+  }) async {
     try {
       final snap = await _db
           .collection('accounts')
@@ -746,6 +751,7 @@ class AppState extends ChangeNotifier {
 
       return profiles;
     } catch (_) {
+      if (rethrowOnError) rethrow;
       return <Map<String, dynamic>>[];
     }
   }
@@ -840,6 +846,17 @@ class AppState extends ChangeNotifier {
     return '+$t';
   }
 
+  /// Checks the signed-in UID against the server's admin configuration.
+  Future<bool> isConfiguredAdmin() async {
+    final uid = _auth.currentUser?.uid;
+    if (uid == null) return false;
+    final doc = await _db.collection('config').doc('admin').get(
+      const GetOptions(source: Source.server),
+    );
+    final uids = doc.data()?['adminUids'];
+    return _auth.currentUser?.uid == uid && uids is List && uids.contains(uid);
+  }
+
   /// Checks Firestore config for operational roles and verified-phone Helpdesk access.
   /// Returns a configured role, or null (= default customer).
   Future<UserRole?> getRoleFromConfig(
@@ -853,6 +870,12 @@ class AppState extends ChangeNotifier {
       final doc = await _db.collection('config').doc('admin').get();
       _logAppStateTiming('role_lookup.firestore_config.done', timer);
       final data = doc.data() ?? {};
+      final uid = _auth.currentUser?.uid;
+      final adminUids = data['adminUids'];
+      if (uid != null && adminUids is List && adminUids.contains(uid)) {
+        _logAppStateTiming('role_lookup.resolved.admin_from_config', timer);
+        return UserRole.owner;
+      }
       final ownerEmails = List<String>.from(data['ownerEmails'] ?? []);
       final tailorEmails = List<String>.from(data['tailorEmails'] ?? []);
       final deliveryEmails = List<String>.from(data['deliveryEmails'] ?? []);
@@ -887,9 +910,7 @@ class AppState extends ChangeNotifier {
         return UserRole.tailor;
       }
       _logAppStateTiming('role_lookup.helpdesk_function.start', timer);
-      final helpdeskAccess = await FirebaseFunctions.instance
-          .httpsCallable('getMyHelpdeskAccess')
-          .call();
+      final helpdeskAccess = await WorkspaceCallable.call('getMyHelpdeskAccess', );
       _logAppStateTiming('role_lookup.helpdesk_function.done', timer);
       final access = helpdeskAccess.data is Map
           ? Map<String, dynamic>.from(helpdeskAccess.data as Map)

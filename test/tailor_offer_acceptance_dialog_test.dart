@@ -34,19 +34,25 @@ void main() {
 
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('tailorAdditionalAmount')),
-      '800',
+    final amountField = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          widget.decoration?.labelText == 'Additional Tailor charge (optional)',
     );
-    await tester.enterText(
-      find.byKey(const ValueKey('tailorAdditionalRemarks')),
-      'Additional border work',
-    );
-    await tester.tap(find.text('Accept offer'));
+    await tester.enterText(amountField, '800');
     await tester.pumpAndSettle();
 
-    expect(proposal?['amount'], 800.0);
-    expect(proposal?['remarks'], 'Additional border work');
+    final remarksField = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          widget.decoration?.labelText == 'Reason for additional charge',
+    );
+    await tester.enterText(remarksField, 'Additional border work');
+    await tester.tap(find.text('Send estimate'));
+    await tester.pumpAndSettle();
+
+    expect(proposal?['tailorAdditionalAmount'], 800.0);
+    expect(proposal?['tailorAdditionalRemarks'], 'Additional border work');
     expect(proposal?['expectedReadyAt'], now.add(const Duration(days: 14)));
     expect(tester.takeException(), isNull);
   });

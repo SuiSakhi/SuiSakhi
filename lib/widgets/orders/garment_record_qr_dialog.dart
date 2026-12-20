@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -6,9 +7,7 @@ class GarmentRecordQrDialog {
   const GarmentRecordQrDialog._();
 
   static Future<void> show(BuildContext context, String orderDocumentId) {
-    final linkFuture = FirebaseFunctions.instance
-        .httpsCallable('getGarmentRecordShareLink')
-        .call<Map<String, dynamic>>({'orderId': orderDocumentId});
+    final linkFuture = WorkspaceCallable.call('getGarmentRecordShareLink', {'orderId': orderDocumentId});
     return showDialog<void>(
       context: context,
       builder: (dialogContext) => Dialog(
@@ -16,7 +15,7 @@ class GarmentRecordQrDialog {
           constraints: const BoxConstraints(maxWidth: 360),
           child: Padding(
             padding: const EdgeInsets.all(20),
-            child: FutureBuilder<HttpsCallableResult<Map<String, dynamic>>>(
+            child: FutureBuilder<HttpsCallableResult<dynamic>>(
               future: linkFuture,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {

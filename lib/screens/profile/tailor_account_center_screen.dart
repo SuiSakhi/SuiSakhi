@@ -301,7 +301,6 @@ class _MenuItem extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        color: AppColors.surface,
         borderRadius: BorderRadius.circular(16),
         boxShadow: const [
           BoxShadow(
@@ -311,26 +310,30 @@ class _MenuItem extends StatelessWidget {
           ),
         ],
       ),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: iconColor.withValues(alpha: 0.10),
-          child: Icon(icon, color: iconColor),
-        ),
-        title: Text(
-          title,
-          style: AppTextStyles.titleMedium.copyWith(
-            color: titleColor,
-            fontWeight: FontWeight.w700,
+      child: Material(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        child: ListTile(
+          leading: CircleAvatar(
+            backgroundColor: iconColor.withValues(alpha: 0.10),
+            child: Icon(icon, color: iconColor),
           ),
-        ),
-        subtitle: Text(
-          subtitle,
-          style: AppTextStyles.bodySmall.copyWith(
-            color: AppColors.textSecondary,
+          title: Text(
+            title,
+            style: AppTextStyles.titleMedium.copyWith(
+              color: titleColor,
+              fontWeight: FontWeight.w700,
+            ),
           ),
+          subtitle: Text(
+            subtitle,
+            style: AppTextStyles.bodySmall.copyWith(
+              color: AppColors.textSecondary,
+            ),
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: onTap,
         ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: onTap,
       ),
     );
   }

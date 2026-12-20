@@ -28,7 +28,6 @@ class PartnerWorkspaceMenuTile extends StatelessWidget {
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
-        color: AppColors.surface,
         borderRadius: BorderRadius.circular(16),
         boxShadow: const [
           BoxShadow(
@@ -38,42 +37,48 @@ class PartnerWorkspaceMenuTile extends StatelessWidget {
           ),
         ],
       ),
-      child: ListTile(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        leading: CircleAvatar(
-          backgroundColor: color.withValues(alpha: 0.10),
-          child: Icon(module.icon, color: color),
-        ),
-        title: Text(
-          module.label,
-          style: AppTextStyles.titleMedium.copyWith(
-            color: destructive ? AppColors.error : AppColors.textPrimary,
-            fontWeight: FontWeight.w700,
+      child: Material(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        child: ListTile(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
           ),
-        ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              module.subtitle,
-              style: AppTextStyles.bodySmall.copyWith(
-                color: AppColors.textSecondary,
-              ),
+          leading: CircleAvatar(
+            backgroundColor: color.withValues(alpha: 0.10),
+            child: Icon(module.icon, color: color),
+          ),
+          title: Text(
+            module.label,
+            style: AppTextStyles.titleMedium.copyWith(
+              color: destructive ? AppColors.error : AppColors.textPrimary,
+              fontWeight: FontWeight.w700,
             ),
-            const SizedBox(height: 3),
-            Text(
-              _stateLabel,
-              style: AppTextStyles.bodySmall.copyWith(
-                color: module.isEnabled ? color : AppColors.textHint,
-                fontWeight: FontWeight.w700,
+          ),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                module.subtitle,
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.textSecondary,
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 3),
+              Text(
+                _stateLabel,
+                style: AppTextStyles.bodySmall.copyWith(
+                  color: module.isEnabled ? color : AppColors.textHint,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          trailing: module.isEnabled
+              ? const Icon(Icons.chevron_right_rounded)
+              : const Icon(Icons.lock_clock_outlined, size: 19),
+          onTap: onTap,
         ),
-        trailing: module.isEnabled
-            ? const Icon(Icons.chevron_right_rounded)
-            : const Icon(Icons.lock_clock_outlined, size: 19),
-        onTap: onTap,
       ),
     );
   }

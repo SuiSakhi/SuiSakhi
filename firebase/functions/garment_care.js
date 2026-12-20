@@ -2,6 +2,7 @@ const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 const {getDefaultStorageBucket} = require("./storage_bucket");
 const careSchedule = require("./garment_care_schedule");
+const {hasAnyDeliveryServiceArea} = require("./service_area_coverage");
 
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
@@ -943,7 +944,8 @@ function garmentCareDeliveryPincodes(profile) {
 }
 function deliveryPartnerCoversGarmentCarePincode(profile, pincode) {
   const requestedPin = normalizedGarmentCarePincode(pincode);
-  return !!requestedPin && garmentCareDeliveryPincodes(profile).includes(requestedPin);
+  return !!requestedPin && (hasAnyDeliveryServiceArea(profile) ||
+    garmentCareDeliveryPincodes(profile).includes(requestedPin));
 }
 function parseClock(value) {
   const match = /^(?:[01]\d|2[0-3]):[0-5]\d$/.exec(text(value, 5));
@@ -3175,6 +3177,42 @@ exports.getGarmentCarePartnerServiceJobDetails = functions.https.onCall(async (d
   const jobId = text(data && data.jobId, 128);
   const accountId = text(data && data.partnerAccountId, 128);
   const profileId = text(data && data.partnerProfileId, 128);
+  if (data && data.requestAudioAccess === true) {
+    const auth = requireAuth(context);
+    const staff = !accountId && !profileId;
+    if (staff) {
+      const [adminConfig, supportConfig] = await Promise.all([db.doc("config/admin").get(), db.doc("config/support").get()]);
+      const phone = auth.token.phone_number;
+      if (!(adminConfig.get("adminUids") || []).includes(auth.uid) &&
+          !(supportConfig.get("supportUids") || []).includes(auth.uid) &&
+          !(typeof phone === "string" && (supportConfig.get("supportPhones") || []).includes(phone))) {
+        fail("permission-denied", "Admin or Helpdesk access is required.");
+      }
+    } else {
+      if (!accountId || !profileId) fail("invalid-argument", "Partner profile is required.");
+      await requirePartner(context, accountId, profileId);
+    }
+    if (!jobId) fail("invalid-argument", "Service job is required.");
+    const job = await db.collection("garment_care_service_jobs").doc(jobId).get();
+    if (!job.exists || (!staff && (job.get("assignedPartnerAccountId") !== accountId ||
+        job.get("assignedPartnerProfileId") !== profileId ||
+        ["cancelled", "rejected", "queued", "blocked"].includes(job.get("status"))))) {
+      fail("permission-denied", "This care job is not assigned to your profile.");
+    }
+    const order = await db.collection("garment_care_orders").doc(text(job.get("orderId"), 128)).get();
+    const customerUid = order.exists ? text(order.get("customerUid"), 128) : "";
+    const storagePath = text(job.get("careAudioStoragePath"), 512);
+    const parts = storagePath.split("/");
+    if (!customerUid || parts.length !== 5 || parts[0] !== "order_instruction_media" ||
+        parts[1] !== customerUid || parts[2] !== "drafts" || !/^care_[A-Za-z0-9_-]+$/.test(parts[3]) ||
+        !/^[A-Za-z0-9_-]+[.]m4a$/.test(parts[4])) {
+      fail("not-found", "The care voice note is unavailable.");
+    }
+    await db.doc(`care_note_access/${customerUid}/recordings/${parts[3]}/actors/${auth.uid}`).set({
+      jobId, accountId, profileId, staff, expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + 60000),
+    });
+    return {storagePath};
+  }
   if (!jobId || !accountId || !profileId) {
     fail("invalid-argument", "Service job and Partner profile are required.");
   }

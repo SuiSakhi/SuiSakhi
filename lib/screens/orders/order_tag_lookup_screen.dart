@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -27,9 +28,7 @@ class _OrderTagLookupScreenState extends State<OrderTagLookupScreen> {
         .get();
     if (matches.docs.isEmpty) {
       try {
-        final result = await FirebaseFunctions.instance
-            .httpsCallable('lookupGarmentCareOrderTag')
-            .call({'orderNumber': widget.trackingId});
+        final result = await WorkspaceCallable.call('lookupGarmentCareOrderTag', {'orderNumber': widget.trackingId});
         final fields = Map<String, dynamic>.from(result.data as Map);
         return _OrderTagData(
           documentId: (fields['orderId'] ?? '').toString(),

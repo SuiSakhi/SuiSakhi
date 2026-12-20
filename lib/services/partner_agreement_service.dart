@@ -49,9 +49,14 @@ class PartnerAgreementService {
     final required = requiredPackIds(partnerType);
     final missing = required.where((id) => !byPackId.containsKey(id)).toList();
     if (missing.isNotEmpty) {
+      const names = {
+        'partner_master': 'Partner Terms & Confidentiality',
+        'partner_safety': 'Home Visit & Personal Safety — Partner Addendum',
+        'individual_undertaking': 'Individual Home Visit / Measurement Safety Undertaking',
+      };
       throw StateError(
-        'The required Partner agreement${missing.length == 1 ? '' : 's'} '
-        'must be published by Admin before this application can be submitted.',
+        'Admin must publish the required agreement before submission: '
+        '${missing.map((id) => names[id] ?? id).join(', ')}.',
       );
     }
     return required.map((id) => byPackId[id]!).toList(growable: false);

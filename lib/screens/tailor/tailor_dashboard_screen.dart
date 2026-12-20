@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -198,14 +199,12 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
       _availabilityError = null;
     });
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('setTailorAvailability')
-          .call({
-            'accountId': widget.accountId!.trim(),
-            'profileId': widget.tailorProfileId!.trim(),
-            'available': available,
-            'availabilitySlots': slots,
-          });
+      await WorkspaceCallable.call('setTailorAvailability', {
+        'accountId': widget.accountId!.trim(),
+        'profileId': widget.tailorProfileId!.trim(),
+        'available': available,
+        'availabilitySlots': slots,
+      });
       if (!mounted) return;
       setState(() {
         _availableForOrders = available;
@@ -814,7 +813,11 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
                 label: 'View customer fabric photo',
               ),
             if (instructionMedia.isNotEmpty)
-              OrderInstructionMediaLinks(media: instructionMedia),
+              OrderInstructionMediaLinks(
+                media: instructionMedia,
+                accountId: widget.accountId,
+                profileId: widget.tailorProfileId,
+              ),
             const SizedBox(height: 10),
             Text(
               'Current estimate · ₹${((data['orderPrice'] as num?) ?? 0).toStringAsFixed(0)}',
@@ -909,26 +912,24 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
     }
     setState(() => _respondingOfferId = offer.id);
     try {
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('respondToTailorOrderOffer')
-          .call({
-            'accountId': widget.accountId!.trim(),
-            'profileId': widget.tailorProfileId!.trim(),
-            'orderId': offer.data()['orderId'],
-            'decision': decision,
-            if (expectedReadyAt != null)
-              'expectedReadyAtMillis': DateTime(
-                expectedReadyAt.year,
-                expectedReadyAt.month,
-                expectedReadyAt.day,
-                23,
-                59,
-              ).millisecondsSinceEpoch,
-            if (decision == 'accept') ...{
-              'tailorAdditionalAmount': tailorAdditionalAmount,
-              'tailorAdditionalRemarks': tailorAdditionalRemarks ?? '',
-            },
-          });
+      final result = await WorkspaceCallable.call('respondToTailorOrderOffer', {
+        'accountId': widget.accountId!.trim(),
+        'profileId': widget.tailorProfileId!.trim(),
+        'orderId': offer.data()['orderId'],
+        'decision': decision,
+        if (expectedReadyAt != null)
+          'expectedReadyAtMillis': DateTime(
+            expectedReadyAt.year,
+            expectedReadyAt.month,
+            expectedReadyAt.day,
+            23,
+            59,
+          ).millisecondsSinceEpoch,
+        if (decision == 'accept') ...{
+          'tailorAdditionalAmount': tailorAdditionalAmount,
+          'tailorAdditionalRemarks': tailorAdditionalRemarks ?? '',
+        },
+      });
       final response = result.data is Map
           ? Map<String, dynamic>.from(result.data as Map)
           : const <String, dynamic>{};
@@ -3218,7 +3219,11 @@ class _OrderCard extends StatelessWidget {
                             style: AppTextStyles.bodySmall,
                           ),
                         ),
-                      OrderInstructionMediaLinks(media: order.instructionMedia),
+                      OrderInstructionMediaLinks(
+                        media: order.instructionMedia,
+                        accountId: accountId,
+                        profileId: profileId,
+                      ),
                       if (order.usesProductionAssignment)
                         TailoringInstructionThread(
                           orderId: order.id,
@@ -3360,6 +3365,21 @@ class _OrderCard extends StatelessWidget {
                             ),
                           ),
                       ],
+                      if ((order.measurementPartnerCompletionNote ?? '')
+                              .trim()
+                              .isNotEmpty &&
+                          order.measurementSubmittedValues?.isNotEmpty != true)
+                        Text(
+                          'Partner note · ${order.measurementPartnerCompletionNote}',
+                          style: AppTextStyles.bodySmall,
+                        ),
+                      if ((order.measurementPartnerNotePhotoPath ?? '')
+                          .trim()
+                          .isNotEmpty)
+                        PickupPhotoAttachmentButton(
+                          storagePath: order.measurementPartnerNotePhotoPath!,
+                          label: 'View handwritten measurement note',
+                        ),
                       Text(
                         'Inbound pickup · ${_inboundPickupStatusLabel(order)}',
                         style: AppTextStyles.bodySmall,

@@ -135,178 +135,279 @@ class _PartnerAgreementAcceptanceDialogState
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    return AlertDialog(
-      title: const Text('Review & accept Partner agreements'),
-      content: SizedBox(
-        width: size.width * 0.88,
-        height: size.height * 0.68,
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'The Partner Master Agreement is required for every Partner. '
-                'Safety documents appear when they apply to this service category. '
-                'Open and accept each document before submitting.',
-              ),
-              const SizedBox(height: 12),
-              Card(
-                color: const Color(0xFFFFF6E2),
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.joiningSecurityDeposit > 0
-                            ? 'One-time refundable joining deposit · '
-                                  '₹${widget.joiningSecurityDeposit.toStringAsFixed(2)}'
-                            : 'Joining deposit · ₹0.00',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        widget.joiningSecurityDeposit > 0
-                            ? 'This one-time security deposit is refundable after you discontinue service with SuiSakhi.'
-                            : 'No joining security deposit is currently charged.',
-                      ),
-                      if (widget.joiningSecurityDeposit > 0) ...[
-                        const SizedBox(height: 4),
-                        const Text(
-                          'This application records your acceptance. Payment collection and refund processing are handled outside the app.',
-                        ),
-                      ],
-                      if (widget.joiningSecurityDeposit > 0)
-                        CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          value: _acceptedJoiningDeposit,
-                          onChanged: (value) => setState(
-                            () => _acceptedJoiningDeposit = value ?? false,
-                          ),
-                          controlAffinity: ListTileControlAffinity.leading,
-                          title: const Text(
-                            'I understand and accept the refundable joining deposit terms.',
-                          ),
-                        ),
-                    ],
+    final allAccepted = _acceptedPackIds.length == widget.documents.length;
+    return Form(
+      key: _formKey,
+      child: _AgreementDialogFrame(
+        title: 'Review & accept Partner agreements',
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed:
+                allAccepted &&
+                    _confirmAuthority &&
+                    (widget.joiningSecurityDeposit <= 0 ||
+                        _acceptedJoiningDeposit)
+                ? _acceptAndContinue
+                : null,
+            child: const Text('Accept & submit'),
+          ),
+        ],
+        children: [
+          const Text(
+            'The Partner Master Agreement is required for every Partner. '
+            'Safety documents appear when they apply to this service category. '
+            'Open and accept each document before submitting.',
+          ),
+          const SizedBox(height: 16),
+          Card(
+            color: const Color(0xFFFFF6E2),
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget.joiningSecurityDeposit > 0
+                        ? 'One-time refundable joining deposit · ₹${widget.joiningSecurityDeposit.toStringAsFixed(2)}'
+                        : 'Joining deposit · ₹0.00',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: ListView(
-                  children: [
-                    for (final document in widget.documents)
-                      _documentTile(document),
-                    const SizedBox(height: 10),
-                    TextFormField(
-                      controller: _legalName,
-                      textCapitalization: TextCapitalization.words,
-                      decoration: const InputDecoration(
-                        labelText: 'Partner / legal entity name',
-                        border: OutlineInputBorder(),
-                      ),
-                      validator: (value) => value?.trim().isNotEmpty == true
-                          ? null
-                          : 'Enter the Partner or legal entity name.',
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.joiningSecurityDeposit > 0
+                        ? 'This one-time security deposit is refundable after you discontinue service with SuiSakhi.'
+                        : 'No joining security deposit is currently charged.',
+                  ),
+                  if (widget.joiningSecurityDeposit > 0) ...[
+                    const SizedBox(height: 4),
+                    const Text(
+                      'This application records your acceptance. Payment collection and refund processing are handled outside the app.',
                     ),
-                    const SizedBox(height: 10),
-                    TextFormField(
-                      controller: _signatoryName,
-                      textCapitalization: TextCapitalization.words,
-                      decoration: const InputDecoration(
-                        labelText: 'Signatory name',
-                        border: OutlineInputBorder(),
-                      ),
-                      validator: (value) => value?.trim().isNotEmpty == true
-                          ? null
-                          : 'Enter the signatory name.',
-                    ),
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
-                      initialValue: _capacity,
-                      decoration: const InputDecoration(
-                        labelText: 'Signatory capacity',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'Individual Partner',
-                          child: Text('Individual Partner'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'Owner / authorised signatory',
-                          child: Text('Owner / authorised signatory'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'Authorised representative',
-                          child: Text('Authorised representative'),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        if (value != null) setState(() => _capacity = value);
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: _confirmAuthority,
+                    _AgreementConsent(
+                      value: _acceptedJoiningDeposit,
+                      label:
+                          'I understand and accept the refundable joining deposit terms.',
                       onChanged: (value) =>
-                          setState(() => _confirmAuthority = value ?? false),
-                      controlAffinity: ListTileControlAffinity.leading,
-                      title: const Text(
-                        'I confirm I have authority to accept these agreements.',
-                      ),
+                          setState(() => _acceptedJoiningDeposit = value),
                     ),
                   ],
-                ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(height: 16),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              '${_acceptedPackIds.length} of ${widget.documents.length} documents accepted',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+          ),
+          for (final document in widget.documents) _documentTile(document),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _legalName,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Partner / legal entity name',
+              border: OutlineInputBorder(),
+            ),
+            validator: (value) => value?.trim().isNotEmpty == true
+                ? null
+                : 'Enter the Partner or legal entity name.',
+          ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: _signatoryName,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Signatory name',
+              border: OutlineInputBorder(),
+            ),
+            validator: (value) => value?.trim().isNotEmpty == true
+                ? null
+                : 'Enter the signatory name.',
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _capacity,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Signatory capacity',
+              border: OutlineInputBorder(),
+            ),
+            items: [
+              for (final capacity in const [
+                'Individual Partner',
+                'Owner / authorised signatory',
+                'Authorised representative',
+              ])
+                DropdownMenuItem(
+                  value: capacity,
+                  child: Text(capacity, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (value) {
+              if (value != null) setState(() => _capacity = value);
+            },
+          ),
+          const SizedBox(height: 8),
+          _AgreementConsent(
+            value: _confirmAuthority,
+            label: 'I confirm I have authority to accept these agreements.',
+            onChanged: (value) => setState(() => _confirmAuthority = value),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed:
-              _acceptedPackIds.length == widget.documents.length &&
-                  _confirmAuthority &&
-                  (widget.joiningSecurityDeposit <= 0 ||
-                      _acceptedJoiningDeposit)
-              ? _acceptAndContinue
-              : null,
-          child: const Text('Accept & submit'),
-        ),
-      ],
     );
   }
 
   Widget _documentTile(SecurityTemplate document) {
-    final packId = document.sourcePackId!;
-    final accepted = _acceptedPackIds.contains(packId);
+    final accepted = _acceptedPackIds.contains(document.sourcePackId);
     return Card(
-      child: ListTile(
-        leading: Icon(
-          accepted ? Icons.verified_rounded : Icons.description_outlined,
-          color: accepted ? Colors.green : null,
+      margin: const EdgeInsets.only(top: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  accepted
+                      ? Icons.verified_rounded
+                      : Icons.description_outlined,
+                  color: accepted ? Colors.green : null,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    document.title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+              ],
+            ),
+            if (accepted)
+              const Text('Accepted')
+            else if (document.summary.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(document.summary),
+            ],
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: document.sourcePackId == null
+                    ? null
+                    : () => _review(document),
+                child: Text(accepted ? 'Review again' : 'View & accept'),
+              ),
+            ),
+          ],
         ),
-        title: Text(document.title),
-        subtitle: Text(
-          accepted ? 'Accepted' : document.summary,
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: TextButton(
-          onPressed: () => _review(document),
-          child: Text(accepted ? 'Review again' : 'View & accept'),
-        ),
-        onTap: () => _review(document),
       ),
+    );
+  }
+}
+
+/// Keeps the scrolling content separate from the always reachable actions.
+class _AgreementDialogFrame extends StatelessWidget {
+  const _AgreementDialogFrame({
+    required this.title,
+    required this.children,
+    required this.actions,
+  });
+
+  final String title;
+  final List<Widget> children;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      clipBehavior: Clip.antiAlias,
+      child: SizedBox(
+        width: 680,
+        height: MediaQuery.sizeOf(context).height * 0.88,
+        child: Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    ...children,
+                  ],
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: actions,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AgreementConsent extends StatelessWidget {
+  const _AgreementConsent({
+    required this.value,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final bool value;
+  final String label;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Checkbox(
+          value: value,
+          semanticLabel: label,
+          onChanged: (next) => onChanged(next ?? false),
+        ),
+        Expanded(
+          child: InkWell(
+            onTap: () => onChanged(!value),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(label),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -327,31 +428,8 @@ class _AgreementDocumentReviewDialogState
 
   @override
   Widget build(BuildContext context) {
-    final maxHeight = MediaQuery.sizeOf(context).height * 0.62;
-    return AlertDialog(
-      title: Text(widget.document.title),
-      content: SizedBox(
-        width: 620,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: maxHeight),
-              child: SingleChildScrollView(
-                child: SelectableText(widget.document.body),
-              ),
-            ),
-            const SizedBox(height: 12),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _accepted,
-              onChanged: (value) => setState(() => _accepted = value ?? false),
-              controlAffinity: ListTileControlAffinity.leading,
-              title: const Text('I have read and accept this document.'),
-            ),
-          ],
-        ),
-      ),
+    return _AgreementDialogFrame(
+      title: widget.document.title,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
@@ -360,6 +438,18 @@ class _AgreementDocumentReviewDialogState
         FilledButton(
           onPressed: _accepted ? () => Navigator.of(context).pop(true) : null,
           child: const Text('Accept document'),
+        ),
+      ],
+      children: [
+        SelectableText(
+          widget.document.body,
+          style: Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.5),
+        ),
+        const SizedBox(height: 16),
+        _AgreementConsent(
+          value: _accepted,
+          label: 'I have read and accept this document.',
+          onChanged: (value) => setState(() => _accepted = value),
         ),
       ],
     );

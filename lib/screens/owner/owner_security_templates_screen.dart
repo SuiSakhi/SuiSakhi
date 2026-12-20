@@ -4,6 +4,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../models/security_template.dart';
 import '../../services/security_template_service.dart';
+import '../../services/legal_template_validation.dart';
 
 class OwnerSecurityTemplatesScreen extends StatefulWidget {
   const OwnerSecurityTemplatesScreen({super.key});
@@ -520,10 +521,7 @@ class _SecurityTemplateEditorState extends State<_SecurityTemplateEditor> {
     final hasPendingLegalPlaceholder = _body.text.toLowerCase().contains(
       'pending ca/legal review',
     );
-    final hasUnresolvedPlaceholder = RegExp(
-      r'\[[^\]]*(?:COMPLETE|CONFIRM|NOTICE|SELECT|PROVIDER|TO CONFIRM|VERIFY|CA-?VERIFY|X\s*(?:BUSINESS\s+)?(?:DAYS?|HRS?|HOURS?))[^\]]*\]',
-      caseSensitive: false,
-    ).hasMatch(_body.text);
+    final unresolvedMarkers = LegalTemplateValidation.unresolvedMarkers(_body.text);
     if (title.isEmpty ||
         audiences.isEmpty ||
         !validLinks ||
@@ -551,11 +549,13 @@ class _SecurityTemplateEditorState extends State<_SecurityTemplateEditor> {
       );
       return;
     }
-    if (_published && hasUnresolvedPlaceholder) {
+    if (_published && unresolvedMarkers.isNotEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 8),
           content: Text(
-            'Resolve bracketed placeholders in the document before publishing.',
+            'Replace these placeholders with approved wording before publishing: '
+            '${unresolvedMarkers.take(6).join(', ')}',
           ),
         ),
       );
@@ -654,6 +654,7 @@ class _SecurityTemplateEditorState extends State<_SecurityTemplateEditor> {
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     initialValue: _category,
                     decoration: const InputDecoration(labelText: 'Category'),
                     items: [
@@ -672,6 +673,7 @@ class _SecurityTemplateEditorState extends State<_SecurityTemplateEditor> {
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     initialValue: _section,
                     decoration: const InputDecoration(labelText: 'UI section'),
                     items: [
@@ -679,7 +681,7 @@ class _SecurityTemplateEditorState extends State<_SecurityTemplateEditor> {
                           in SecurityTemplateService.sections.entries)
                         DropdownMenuItem(
                           value: section.key,
-                          child: Text(section.value),
+                          child: Text(section.value, overflow: TextOverflow.ellipsis),
                         ),
                     ],
                     onChanged: (value) {
@@ -702,15 +704,23 @@ class _SecurityTemplateEditorState extends State<_SecurityTemplateEditor> {
                   const SizedBox(height: 4),
                   TextField(
                     controller: _body,
-                    onChanged: (_) => _invalidateReviewIfContentChanged(),
+                    onChanged: (_) {
+                      _invalidateReviewIfContentChanged();
+                      if (_attemptedSave) setState(() {});
+                    },
                     minLines: 5,
                     maxLines: 12,
                     maxLength: 15000,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Approved content / draft text',
                       alignLabelWithHint: true,
                       helperText:
-                          'Replace starter wording with the exact CA/legal-approved content before publishing.',
+                          'Use the exact CA/legal-approved content before publishing.',
+                      errorText: _attemptedSave && _published &&
+                              LegalTemplateValidation.unresolvedMarkers(_body.text).isNotEmpty
+                          ? 'Unresolved: ${LegalTemplateValidation.unresolvedMarkers(_body.text).take(4).join(', ')}'
+                          : null,
+                      errorMaxLines: 3,
                     ),
                   ),
                   const SizedBox(height: 12),

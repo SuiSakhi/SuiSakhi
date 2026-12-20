@@ -133,12 +133,13 @@ class OrderDashboardAlert {
   final bool isTailorMessage;
   final bool requiresHandoverPin;
 
-  DateTime get notificationAt => notificationAtOverride ??
+  DateTime get notificationAt =>
+      notificationAtOverride ??
       (title == 'Measurement visit scheduled'
-      ? order.measurementAppointmentScheduledAt ??
-            order.measurementAppointmentAt ??
-            order.orderDate
-      : order.orderDate);
+          ? order.measurementAppointmentScheduledAt ??
+                order.measurementAppointmentAt ??
+                order.orderDate
+          : order.orderDate);
 
   static OrderDashboardAlert? fromOrder(DressOrder order) {
     if (order.status == OrderStatus.cancelled &&
@@ -155,6 +156,26 @@ class OrderDashboardAlert {
     if (order.status == OrderStatus.cancelled ||
         order.status == OrderStatus.delivered) {
       return null;
+    }
+
+    if (order.usesProductionAssignment &&
+        order.paymentStatus == PaymentStatus.fullyPaid &&
+        const [
+          'assigned',
+          'in_transit',
+        ].contains(order.outboundHandoverStatus) &&
+        const [
+          OrderStatus.readyForPickup,
+          OrderStatus.outForDelivery,
+        ].contains(order.status)) {
+      return OrderDashboardAlert(
+        order: order,
+        title: 'Tailoring order ready for handover',
+        message:
+            'Your assigned Partner is preparing delivery. Show the handover PIN here when the order is handed over.',
+        actionLabel: 'Show handover PIN',
+        requiresHandoverPin: true,
+      );
     }
 
     final appointmentAt = order.measurementAppointmentAt;
@@ -232,24 +253,6 @@ class OrderDashboardAlert {
         title: 'Advance payment needed',
         message: 'Complete payment to move your order forward.',
         actionLabel: 'Pay advance',
-      );
-    }
-
-    if (order.usesProductionAssignment &&
-        order.paymentStatus == PaymentStatus.fullyPaid &&
-        const ['assigned', 'in_transit'].contains(
-          order.outboundHandoverStatus,
-        ) &&
-        const [OrderStatus.readyForPickup, OrderStatus.outForDelivery].contains(
-          order.status,
-        )) {
-      return OrderDashboardAlert(
-        order: order,
-        title: 'Tailoring order ready for handover',
-        message:
-            'Your assigned Partner is preparing delivery. Show the handover PIN here when the order is handed over.',
-        actionLabel: 'Show handover PIN',
-        requiresHandoverPin: true,
       );
     }
 

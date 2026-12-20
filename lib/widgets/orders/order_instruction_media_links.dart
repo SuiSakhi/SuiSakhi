@@ -1,13 +1,24 @@
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/constants/app_colors.dart';
+import '../../services/order_lifecycle_service.dart';
 import 'order_instruction_media_preview_dialog.dart';
 
 /// Opens customer-recorded tailoring instructions through Firebase Storage.
 class OrderInstructionMediaLinks extends StatefulWidget {
-  const OrderInstructionMediaLinks({super.key, required this.media});
+  const OrderInstructionMediaLinks({
+    super.key,
+    required this.media,
+    this.accountId,
+    this.profileId,
+    this.resolveStoragePath,
+  });
 
   final List<Map<String, dynamic>> media;
+  final String? accountId;
+  final String? profileId;
+  final Future<String> Function(Map<String, dynamic>)? resolveStoragePath;
 
   @override
   State<OrderInstructionMediaLinks> createState() =>
@@ -23,16 +34,39 @@ class _OrderInstructionMediaLinksState
     if (storagePath.isEmpty || _opening.contains(storagePath)) return;
     setState(() => _opening.add(storagePath));
     try {
+      var authorizedPath = storagePath;
+      if (widget.resolveStoragePath != null) {
+        authorizedPath = await widget.resolveStoragePath!(item);
+      } else {
+        final parts = storagePath.split('/');
+        if (parts.length == 5 &&
+            parts[0] == 'order_instruction_media' &&
+            parts[2] == 'orders') {
+          authorizedPath =
+              await OrderLifecycleService.authorizeTailoringInstructionPlayback(
+                orderId: parts[3],
+                storagePath: authorizedPath,
+                accountId: widget.accountId,
+                profileId: widget.profileId,
+              );
+        }
+      }
+      if (!mounted) return;
       await showDialog<void>(
         context: context,
         builder: (_) => OrderInstructionMediaPreviewDialog(
           kind: item['kind']?.toString() ?? '',
-          storagePath: storagePath,
+          storagePath: authorizedPath,
         ),
       );
     } catch (error) {
       debugPrint('Order instruction media dialog failed: ${error.runtimeType}');
-      if (mounted) _message('Could not open this instruction recording.');
+      if (mounted) {
+        final code = error is FirebaseFunctionsException
+            ? error.code
+            : 'authorization';
+        _message('Could not open this instruction recording. Code: $code');
+      }
     } finally {
       if (mounted) setState(() => _opening.remove(storagePath));
     }

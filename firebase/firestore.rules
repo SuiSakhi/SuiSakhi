@@ -379,6 +379,7 @@ service cloud.firestore {
 
     function canReadOrderData(orderId, order) {
       return order.get('customerId', null) == request.auth.uid
+        || order.get('deliveryPartnerId', null) == request.auth.uid
         || order.get('customerUid', null) == request.auth.uid
         || isConfiguredAdmin()
         || isConfiguredSupportAgent()
@@ -867,6 +868,31 @@ service cloud.firestore {
             resource.data.accountId,
             resource.data.customerProfileId
           )
+        );
+      // RULE-ID: PA-APPLICANT-SUBMIT
+      // Keep submission separate from the onboarding edit branches so the
+      // rules engine can evaluate the consent transition within its limit.
+      allow update: if signedIn()
+        && resource.data.createdByUid == request.auth.uid
+        && ownsActiveCustomerProfile(
+          resource.data.accountId, resource.data.customerProfileId
+        )
+        && resource.data.status in ['draft', 'changesRequested']
+        && request.resource.data.status == 'submitted'
+        && request.resource.data.submittedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.reviewedAt == null
+        && request.resource.data.reviewedByUid == null
+        && request.resource.data.reviewNotes == null
+        && request.resource.data.rejectionReason == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'submittedAt', 'updatedAt', 'reviewedAt',
+          'reviewedByUid', 'reviewNotes', 'rejectionReason', 'legalAcceptance'
+        ])
+        && request.resource.data.legalAcceptance.accountId == resource.data.accountId
+        && request.resource.data.legalAcceptance.customerProfileId == resource.data.customerProfileId
+        && validPartnerLegalAcceptance(
+          request.resource.data.legalAcceptance, applicationId, resource.data.partnerType
         );
       // Configured Admin may reject an application that is under review.
     // Configured Admin may update the Workshop Details onboarding status.
@@ -1763,76 +1789,6 @@ service cloud.firestore {
                 'updatedAt'
               ])
           )
-          ||
-          // =====================================================
-          // RULE-ID: PA-APPLICANT-SUBMIT-DRAFT
-          // ACTOR: Applicant
-          // RESOURCE: Partner application
-          // OPERATION: Submit Draft for Admin review
-          // STATUS: draft -> submitted
-          // PURPOSE: Moves a Draft application to submitted and resets review-result fields.
-          // =====================================================
-          (
-            resource.data.status == 'draft'
-            && request.resource.data.status == 'submitted'
-            && request.resource.data.submittedAt != null
-            && request.resource.data.reviewedAt == null
-            && request.resource.data.reviewedByUid == null
-            && request.resource.data.reviewNotes == null
-            && request.resource.data.rejectionReason == null
-            && validPartnerLegalAcceptance(
-              request.resource.data.legalAcceptance,
-              applicationId,
-              resource.data.partnerType
-            )
-            && request.resource.data.diff(resource.data)
-              .affectedKeys()
-              .hasOnly([
-                'status',
-                'submittedAt',
-                'updatedAt',
-                'reviewedAt',
-                'reviewedByUid',
-                'reviewNotes',
-                'rejectionReason',
-                'legalAcceptance'
-              ])
-          )
-          ||
-          // =====================================================
-          // RULE-ID: PA-APPLICANT-RESUBMIT-CHANGES
-          // ACTOR: Applicant
-          // RESOURCE: Partner application
-          // OPERATION: Resubmit corrected application
-          // STATUS: changesRequested -> submitted
-          // PURPOSE: Moves a corrected changesRequested application back to submitted and resets review-result fields.
-          // =====================================================
-          (
-            resource.data.status == 'changesRequested'
-            && request.resource.data.status == 'submitted'
-            && request.resource.data.submittedAt != null
-            && request.resource.data.reviewedAt == null
-            && request.resource.data.reviewedByUid == null
-            && request.resource.data.reviewNotes == null
-            && request.resource.data.rejectionReason == null
-            && validPartnerLegalAcceptance(
-              request.resource.data.legalAcceptance,
-              applicationId,
-              resource.data.partnerType
-            )
-            && request.resource.data.diff(resource.data)
-              .affectedKeys()
-              .hasOnly([
-                'status',
-                'submittedAt',
-                'updatedAt',
-                'reviewedAt',
-                'reviewedByUid',
-                'reviewNotes',
-                'rejectionReason',
-                'legalAcceptance'
-              ])
-          )
         );
 
       allow delete: if false;
@@ -1970,9 +1926,33 @@ service cloud.firestore {
     // OPERATION: Create, read, update, or delete order
     // PURPOSE: Customer creates must match their UID; production order updates are server-owned while legacy test orders retain current access.
     // =====================================================
+    // A migrated catalogue may be available for previews while paid checkout
+    // awaits verified designer ownership and royalty configuration.
+    function catalogueDesignCheckoutAllowed(designId) {
+      return designId == null || designId == '' || (
+        designId is string
+        && designId.matches('^[^/]+$')
+        && (
+          !exists(/databases/$(database)/documents/designs/$(designId))
+          || get(/databases/$(database)/documents/designs/$(designId))
+            .data.get('migration', {}).get('checkoutBlocked', false) != true
+        )
+      );
+    }
+
+    function catalogueOrderCheckoutAllowed(order) {
+      let snapshot = order.get('catalogueDesignSnapshot', {});
+      return catalogueDesignCheckoutAllowed(order.get('designTemplateId', ''))
+        && (snapshot == null || (
+          snapshot is map
+          && catalogueDesignCheckoutAllowed(snapshot.get('designId', ''))
+        ));
+    }
+
     match /orders/{orderId} {
       allow read: if signedIn() && canReadOrderData(orderId, resource.data);
       allow create: if signedIn()
+          && catalogueOrderCheckoutAllowed(request.resource.data)
           && request.resource.data.customerId == request.auth.uid
           && !request.resource.data.keys().hasAny([
             'partnerPayoutStatus',
@@ -2094,7 +2074,8 @@ service cloud.firestore {
       // Production orders are immutable to clients after submission. The
       // Admin SDK in trusted Cloud Functions owns assignment/payment changes;
       // existing non-production test orders retain their current behavior.
-      allow update: if signedIn() && resource.data.assignmentVersion != 'v1';
+      allow update: if signedIn() && resource.data.assignmentVersion != 'v1'
+          && catalogueOrderCheckoutAllowed(request.resource.data);
       allow delete: if signedIn() && resource.data.assignmentVersion != 'v1';
 
       match /events/{eventId} {

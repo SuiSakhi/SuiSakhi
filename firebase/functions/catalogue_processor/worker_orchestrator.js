@@ -13,7 +13,9 @@ const {
   buildDesignProcessingPatch,
 } = require("./firestore_mapper");
 
-const EXPECTED_BUCKET = "suisakhitest.firebasestorage.app";
+const { getConfiguredStorageBucketName } = require("../storage_bucket");
+
+const EXPECTED_BUCKET = getConfiguredStorageBucketName();
 
 function requireAdapterMethod(adapter, methodName) {
   if (!adapter || typeof adapter[methodName] !== "function") {

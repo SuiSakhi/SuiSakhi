@@ -218,6 +218,7 @@ function measurementHistoryEntry(order, reason) {
     submittedValues,
     submittedUnit: text(order.measurementSubmittedUnit) || "in",
     partnerNote: text(order.measurementPartnerCompletionNote),
+    partnerNotePhotoPath: text(order.measurementPartnerNotePhotoPath),
     partnerAccountId: text(order.measurementPartnerCompletedByAccountId || order.measurementPartnerAccountId),
     partnerProfileId: text(order.measurementPartnerCompletedByProfileId || order.measurementPartnerProfileId),
     partnerCompletedAt: order.measurementPartnerCompletedAt || null,
@@ -257,6 +258,7 @@ function archiveMeasurementPartnerSubmission(transaction, order, orderId, accoun
     measurementSubmittedValues: measurement.submittedValues || {},
     measurementSubmittedUnit: text(measurement.submittedUnit) || "in",
     measurementPartnerCompletionNote: text(measurement.partnerNote),
+    measurementPartnerNotePhotoPath: text(measurement.partnerNotePhotoPath),
     measurementPartnerCompletedAt: completedAt,
     orderStatusAtCompletion: text(order.status),
     createdAt: measurement.recordedAt || completedAt || SERVER_TIMESTAMP,
@@ -1617,6 +1619,7 @@ async function getAdminOrderRoutingQueue(data, context) {
       measurementSubmittedValues: asMap(order.measurementSubmittedValues),
       measurementSubmittedUnit: text(order.measurementSubmittedUnit) || "in",
       measurementPartnerCompletionNote: text(order.measurementPartnerCompletionNote),
+      measurementPartnerNotePhotoPath: text(order.measurementPartnerNotePhotoPath),
       measurementPartnerCompletedAt: dateMillis(order.measurementPartnerCompletedAt),
       measurementConfirmedAt: dateMillis(order.measurementConfirmedAt),
       inboundPickupStatus: text(order.inboundPickupStatus),
@@ -3340,12 +3343,30 @@ async function getTailoringOrderInstructionMediaUrl(data, context) {
   }
   const order = orderSnapshot.data() || {};
   assertTailoringInstructionOrder(order, orderId);
-  await authorizeTailoringInstructionMediaActor(order, orderId, data, context);
+  const storageAccess = data && data.accessMode === "storage";
+  let actor;
+  if (storageAccess && tailoringOrderCustomerUid(order) !== context.auth.uid &&
+      !text(data.accountId) && !text(data.profileId)) {
+    actor = {role: await requireConfiguredRoutingAgent(context)};
+  } else {
+    actor = await authorizeTailoringInstructionMediaActor(order, orderId, data, context);
+  }
   const media = findTailoringOrderInstructionMedia(order, orderId, storagePath);
   if (!media) {
     throw new functions.https.HttpsError("permission-denied", "This recording is not linked to this order.");
   }
   const customerUid = tailoringOrderCustomerUid(order);
+  if (storageAccess) {
+    // The grant is bound to this Firebase identity and the order's linked files.
+    // Storage checks its short lifetime on every read.
+    const paths = (Array.isArray(order.instructionMedia) ? order.instructionMedia : [])
+      .map((item) => text(item && item.storagePath))
+      .filter((path) => findTailoringOrderInstructionMedia(order, orderId, path));
+    await db.doc(`order_note_access/${orderId}/actors/${context.auth.uid}`).set({
+      customerUid, paths, role: actor.role, expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + 60000),
+    });
+    return {storagePath};
+  }
   const file = getDefaultStorageBucket().file(storagePath);
   const [metadata] = await file.getMetadata().catch(() => [null]);
   if (!metadata || metadata.metadata?.customerUid !== customerUid ||
@@ -3573,6 +3594,7 @@ async function confirmTailorProductionTask(data, context) {
       updates.measurementSubmittedUnit = admin.firestore.FieldValue.delete();
       updates.measurementRecordId = admin.firestore.FieldValue.delete();
       updates.measurementPartnerCompletionNote = admin.firestore.FieldValue.delete();
+      updates.measurementPartnerNotePhotoPath = admin.firestore.FieldValue.delete();
       updates.measurementPartnerCompletedAt = admin.firestore.FieldValue.delete();
       updates.measurementPartnerCompletedByAccountId = admin.firestore.FieldValue.delete();
       updates.measurementPartnerCompletedByProfileId = admin.firestore.FieldValue.delete();
@@ -3910,6 +3932,7 @@ async function saveTailorMeasurementPlan(data, context) {
       measurementSubmittedValues: admin.firestore.FieldValue.delete(),
       measurementSubmittedUnit: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletionNote: admin.firestore.FieldValue.delete(),
+      measurementPartnerNotePhotoPath: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletedAt: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletedByAccountId: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletedByProfileId: admin.firestore.FieldValue.delete(),
@@ -4056,6 +4079,7 @@ async function getMeasurementPartnerAssignments(data, context) {
       measurementPartnerCompletedAt: measurementCompletedAt && typeof measurementCompletedAt.toDate === "function" ?
         measurementCompletedAt.toDate().toISOString() : null,
       measurementPartnerCompletionNote: text(order.measurementPartnerCompletionNote),
+      measurementPartnerNotePhotoPath: text(order.measurementPartnerNotePhotoPath),
       measurementSubmittedValues: asMap(order.measurementSubmittedValues),
       measurementSubmittedUnit: text(order.measurementSubmittedUnit || "in"),
       measurementTask: order.measurementPartnerProfileId === profileId &&
@@ -4964,11 +4988,29 @@ async function submitMeasurementPartnerMeasurements(data, context) {
   const submitted = asMap(data && data.measurements);
   const measurementUnit = text(data && data.measurementUnit);
   const note = text(data && data.note);
+  const notePhotoPath = text(data && data.notePhotoPath);
   if (!accountId || !profileId || !orderId || !["in", "cm"].includes(measurementUnit) ||
       note.length > 1200) {
     throw new functions.https.HttpsError("invalid-argument", "Choose inches or centimeters and keep the Tailor note under 1,200 characters.");
   }
 
+  if (notePhotoPath) {
+    const prefix = `measurement_note_photos/${orderId}/${context.auth.uid}/`;
+    const filename = notePhotoPath.startsWith(prefix) ? notePhotoPath.slice(prefix.length) : "";
+    if (!/^[A-Za-z0-9_.-]+\.(jpg|jpeg|png|heic|webp)$/i.test(filename)) {
+      throw new functions.https.HttpsError("invalid-argument", "The measurement note photo path is invalid.");
+    }
+    try {
+      const [metadata] = await admin.storage().bucket().file(notePhotoPath).getMetadata();
+      const size = Number(metadata.size || 0);
+      if (!text(metadata.contentType).toLowerCase().startsWith("image/") || size <= 0 || size > 10 * 1024 * 1024) {
+        throw new functions.https.HttpsError("invalid-argument", "Choose a note photo smaller than 10 MB.");
+      }
+    } catch (error) {
+      if (error instanceof functions.https.HttpsError) throw error;
+      throw new functions.https.HttpsError("failed-precondition", "The note photo could not be verified. Please retry.");
+    }
+  }
   const accountRef = db.collection("accounts").doc(accountId);
   const profileRef = accountRef.collection("profiles").doc(profileId);
   const orderRef = db.collection("orders").doc(orderId);
@@ -5057,6 +5099,7 @@ async function submitMeasurementPartnerMeasurements(data, context) {
       measurementSubmittedValues: values,
       measurementSubmittedUnit: measurementUnit,
       measurementPartnerCompletionNote: note || null,
+      measurementPartnerNotePhotoPath: notePhotoPath || null,
       measurementPartnerCompletedAt: measurementCompletedAt,
       measurementPartnerCompletedByAccountId: accountId,
       measurementPartnerCompletedByProfileId: profileId,
@@ -5123,6 +5166,7 @@ async function submitMeasurementPartnerMeasurements(data, context) {
       measurementSubmittedValues: values,
       measurementSubmittedUnit: measurementUnit,
       measurementPartnerCompletionNote: note,
+      measurementPartnerNotePhotoPath: notePhotoPath || null,
       measurementPartnerCompletedAt: measurementCompletedAt,
       orderStatusAtCompletion: text(order.status),
       createdAt: measurementCompletedAt,
@@ -5996,7 +6040,13 @@ async function syncOrderInstructionMediaAccess(orderId) {
   }
 
   const order = orderSnapshot.data() || {};
-  if (!hasCoreTailoringMedia(order, orderId)) {
+  const fabricAssets = asMap(order.customerFabricAssets);
+  const hasFabric = Boolean(tailoringOrderCustomerUid(order) &&
+    (order.orderModuleType === "coreTailoring" || order.assignmentVersion === "v1") &&
+    (text(asMap(fabricAssets.fabricPhoto).storagePath) ||
+     text(asMap(fabricAssets.selectedPreview).storagePath) ||
+     (Array.isArray(fabricAssets.previews) && fabricAssets.previews.length)));
+  if (!hasCoreTailoringMedia(order, orderId) && !hasFabric) {
     await accessRef.delete().catch(() => {});
     return false;
   }
@@ -6016,9 +6066,34 @@ async function syncOrderInstructionMediaAccess(orderId) {
     };
   }
 
-  const tailorUid = tailorTarget
+  const tailorUid = hasCoreTailoringMedia(order, orderId) && tailorTarget
     ? await tailoringAuthUidForProfile(text(tailorTarget.accountId), text(tailorTarget.profileId))
     : "";
+  // Fabric access is bound to the approved account's verified phone.
+  // The offer expiry is enforced by Storage even if dispatch is delayed.
+  let fabricTailorAccountId = "";
+  let fabricTailorAccessUntil = null;
+  if (hasFabric && tailorTarget) {
+    const accountId = text(tailorTarget.accountId);
+    const profileId = text(tailorTarget.profileId);
+    const accountRef = db.collection("accounts").doc(accountId);
+    const [accountSnapshot, profileSnapshot] = await Promise.all([
+      accountRef.get(), accountRef.collection("profiles").doc(profileId).get(),
+    ]);
+    if (accountSnapshot.exists && text(accountSnapshot.get("mobileE164")) &&
+        profileSnapshot.exists && profileIsApprovedTailor(profileSnapshot.data())) {
+      if (state.status === "offered" && text(state.currentOfferId)) {
+        const offerSnapshot = await offerRefFor(accountId, profileId, text(state.currentOfferId)).get();
+        const offer = offerSnapshot.exists ? offerSnapshot.data() : null;
+        if (isCurrentTailoringOfferRecipient(order, state, offer, accountId, profileId)) {
+          fabricTailorAccountId = accountId;
+          fabricTailorAccessUntil = offer.expiresAt;
+        }
+      } else if (isAssignedTailoringMediaRecipient(order, accountId, profileId)) {
+        fabricTailorAccountId = accountId;
+      }
+    }
+  }
   const adminUids = adminConfig.get("adminUids");
   const supportUids = supportConfig.get("supportUids");
   const supportPhones = supportConfig.get("supportPhones");
@@ -6026,6 +6101,8 @@ async function syncOrderInstructionMediaAccess(orderId) {
     orderId,
     customerUid: tailoringOrderCustomerUid(order),
     tailorUid,
+    fabricTailorAccountId,
+    fabricTailorAccessUntil,
     adminUids: Array.isArray(adminUids) ? adminUids.filter((uid) => typeof uid === "string") : [],
     supportUids: Array.isArray(supportUids) ? supportUids.filter((uid) => typeof uid === "string") : [],
     supportPhones: Array.isArray(supportPhones) ? supportPhones.filter((phone) => typeof phone === "string") : [],
@@ -6086,7 +6163,7 @@ exports.onTailoringOrderMediaAccessChanged = functions.firestore
       const mediaOrder = (order) => order.orderModuleType === "coreTailoring" || order.assignmentVersion === "v1";
       if (!mediaOrder(before) && !mediaOrder(after)) return null;
       if (change.before.exists && change.after.exists && !changedAny(before, after, [
-        "instructionMedia", "customerId", "customerUid", "assignmentStatus", "assignedTailorAccountId",
+        "instructionMedia", "customerFabricAssets", "customerId", "customerUid", "assignmentStatus", "assignedTailorAccountId",
         "assignedTailorProfileId", "status",
       ])) return null;
       await syncOrderInstructionMediaAccess(context.params.orderId);
@@ -6098,7 +6175,7 @@ exports.onTailoringAssignmentMediaAccessChanged = functions.firestore
       const before = change.before.exists ? change.before.data() || {} : {};
       const after = change.after.exists ? change.after.data() || {} : {};
       if (change.before.exists && change.after.exists && !changedAny(before, after, [
-        "status", "activeCandidate", "assignedTailor", "customerUid",
+        "status", "activeCandidate", "currentOfferId", "assignedTailor", "customerUid",
       ])) return null;
       await syncOrderInstructionMediaAccess(context.params.orderId);
       return null;
@@ -6122,12 +6199,17 @@ exports.onTailorAvailabilityChanged = functions.firestore
     .onUpdate(async (change, context) => {
       const before = change.before.data() || {};
       const after = change.after.data() || {};
+      if (before.partnerType !== "tailor" && after.partnerType !== "tailor") return null;
+      const accountId = context.params.accountId;
+      const profileId = context.params.profileId;
+      if (changedAny(before, after, ["role", "partnerType", "status", "operationalStatus",
+          "activationStatus", "approvalStatus", "kycStatus"])) {
+        await syncOrderInstructionMediaAccessForTailor(accountId, profileId);
+      }
       if (after.role !== "partner" || after.partnerType !== "tailor" ||
           before.availabilityStatus === "available" || after.availabilityStatus !== "available") {
         return null;
       }
-      const accountId = context.params.accountId;
-      const profileId = context.params.profileId;
       const [mediaSync, assignmentResume] = await Promise.allSettled([
         syncOrderInstructionMediaAccessForTailor(accountId, profileId),
         resumeQueuedAssignments(),

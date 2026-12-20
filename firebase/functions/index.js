@@ -12,7 +12,7 @@ const functions = require("firebase-functions");
 const { onCall: onCallV2, HttpsError: HttpsErrorV2 } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 
-if (!admin.apps.length) {
+if (!admin.apps.some((app) => app && app.name === "[DEFAULT]")) {
   admin.initializeApp();
 }
 

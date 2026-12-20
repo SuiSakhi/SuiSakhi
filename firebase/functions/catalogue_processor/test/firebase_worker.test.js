@@ -3,6 +3,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
+process.env.FIREBASE_STORAGE_BUCKET = "suisakhitest.firebasestorage.app";
+
 const {
   TARGET_BUCKET,
   TARGET_REGION,

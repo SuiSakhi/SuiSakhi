@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -73,9 +74,7 @@ class _QuickCareJobsScreenState extends State<QuickCareJobsScreen> {
       setState(() => _loading = true);
     }
     try {
-      final response = await FirebaseFunctions.instance
-          .httpsCallable('getQuickCarePartnerJobs')
-          .call(<String, dynamic>{
+      final response = await WorkspaceCallable.call('getQuickCarePartnerJobs', <String, dynamic>{
             'partnerAccountId': widget.accountId,
             'partnerProfileId': widget.profileId,
           });
@@ -128,7 +127,7 @@ class _QuickCareJobsScreenState extends State<QuickCareJobsScreen> {
   }
 
   Future<void> _call(String name, Map<String, dynamic> data) async {
-    await FirebaseFunctions.instance.httpsCallable(name).call(data);
+    await WorkspaceCallable.call(name, data);
   }
 
   Future<void> _setAvailability(bool available) async {
@@ -277,9 +276,7 @@ class _QuickCareJobsScreenState extends State<QuickCareJobsScreen> {
     if (_savingAvailability) return;
     setState(() => _savingAvailability = true);
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('setQuickCarePartnerAvailability')
-          .call(<String, dynamic>{
+      await WorkspaceCallable.call('setQuickCarePartnerAvailability', <String, dynamic>{
             ..._partnerPayload(),
             'availableForOrders': available,
             'availabilitySlots': slots,

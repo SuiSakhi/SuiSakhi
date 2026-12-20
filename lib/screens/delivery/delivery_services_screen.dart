@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -132,9 +133,7 @@ class _DeliveryServicesScreenState extends State<DeliveryServicesScreen> {
     }
     setState(() => _saving = true);
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('updateGarmentCareDeliveryPartnerAvailability')
-          .call({
+      await WorkspaceCallable.call('updateGarmentCareDeliveryPartnerAvailability', {
             'partnerAccountId': accountId,
             'partnerProfileId': profileId,
             'available': available,

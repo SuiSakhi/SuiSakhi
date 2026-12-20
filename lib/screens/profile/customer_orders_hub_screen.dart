@@ -8,6 +8,8 @@ import '../../models/dress.dart';
 import '../../models/prd_catalog.dart';
 import '../../services/customer_orders_overview_service.dart';
 import '../../services/garment_care_service.dart';
+import '../../widgets/orders/customer_delivery_pin_dialog.dart';
+import '../../widgets/orders/customer_order_tabs.dart';
 
 class CustomerOrdersHubScreen extends StatefulWidget {
   const CustomerOrdersHubScreen({super.key, this.initialTab});
@@ -141,7 +143,7 @@ class _CustomerOrdersHubScreenState extends State<CustomerOrdersHubScreen> {
                     onRentals: () => context.push('/dress-rental-request'),
                   ),
                   const SizedBox(height: 16),
-                  _OrderTabs(
+                  CustomerOrderTabs(
                     selected: _selectedTab,
                     active: activeOrders.length,
                     completed: completedOrders.length,
@@ -599,136 +601,6 @@ class _ServiceCategoryCard extends StatelessWidget {
   );
 }
 
-class _OrderTabs extends StatelessWidget {
-  const _OrderTabs({
-    required this.selected,
-    required this.active,
-    required this.completed,
-    required this.drafts,
-    required this.alerts,
-    required this.onSelect,
-  });
-
-  final String selected;
-  final int active;
-  final int completed;
-  final int drafts;
-  final int alerts;
-  final ValueChanged<String> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final tabs = <({String id, String title, int count, IconData icon})>[
-      (
-        id: 'active',
-        title: 'Active',
-        count: active,
-        icon: Icons.format_list_bulleted_rounded,
-      ),
-      (
-        id: 'completed',
-        title: 'Completed',
-        count: completed,
-        icon: Icons.check_circle_outline_rounded,
-      ),
-      (
-        id: 'drafts',
-        title: 'Drafts',
-        count: drafts,
-        icon: Icons.description_outlined,
-      ),
-      (
-        id: 'alerts',
-        title: 'Alerts',
-        count: alerts,
-        icon: Icons.notifications_none_rounded,
-      ),
-    ];
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: const Color(0xFFEDE5EE)),
-      ),
-      child: Row(
-        children: [
-          for (final tab in tabs)
-            Expanded(
-              child: InkWell(
-                onTap: () => onSelect(tab.id),
-                borderRadius: BorderRadius.circular(11),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 10,
-                    horizontal: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: selected == tab.id
-                        ? AppColors.primary
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(11),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        tab.icon,
-                        size: 15,
-                        color: selected == tab.id
-                            ? Colors.white
-                            : const Color(0xFF182447),
-                      ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          tab.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: selected == tab.id
-                                ? Colors.white
-                                : const Color(0xFF182447),
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 3),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: selected == tab.id
-                              ? Colors.white.withValues(alpha: 0.2)
-                              : const Color(0xFFFFE3EF),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Text(
-                          '${tab.count}',
-                          style: TextStyle(
-                            color: selected == tab.id
-                                ? Colors.white
-                                : AppColors.primary,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
 class _OrderCard extends StatelessWidget {
   const _OrderCard({required this.order, this.completed = false});
 
@@ -1132,7 +1004,7 @@ class _AlertOrderCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '${_orderNumber(alert.order)} · ${alert.message}',
+                '${_orderNumber(alert.order)} · ${alert.requiresHandoverPin ? "${customerDeliveryOrderDescription(alert.order)} · " : ""}${alert.message}',
                 style: const TextStyle(
                   color: Color(0xFF6D748C),
                   fontSize: 11,
@@ -1141,9 +1013,11 @@ class _AlertOrderCard extends StatelessWidget {
               ),
               const SizedBox(height: 7),
               TextButton(
-                onPressed: () => context.push(
-                  '/orders?module=coreTailoring&orderId=${Uri.encodeComponent(alert.order.id)}',
-                ),
+                onPressed: () => alert.requiresHandoverPin
+                    ? showCustomerDeliveryPinDialog(context, alert.order)
+                    : context.push(
+                        '/orders?module=coreTailoring&orderId=${Uri.encodeComponent(alert.order.id)}',
+                      ),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,

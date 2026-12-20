@@ -1,6 +1,6 @@
+import 'workspace_callable.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 
 class CustomerSupportService {
   CustomerSupportService._();
@@ -78,9 +78,7 @@ class CustomerSupportService {
         'Choose a supported order type.',
       );
     }
-    final result = await FirebaseFunctions.instance
-        .httpsCallable('createCustomerSupportTicket')
-        .call({
+    final result = await WorkspaceCallable.call('createCustomerSupportTicket', {
           'customerName': customerName.trim().isEmpty
               ? (user.displayName?.trim().isNotEmpty == true
                     ? user.displayName!.trim()
@@ -122,9 +120,7 @@ class CustomerSupportService {
       throw ArgumentError('Request details must be under 2,000 characters.');
     }
 
-    final result = await FirebaseFunctions.instance
-        .httpsCallable('createCustomerSupportTicket')
-        .call({
+    final result = await WorkspaceCallable.call('createCustomerSupportTicket', {
           'customerName': customerName.trim().isEmpty
               ? (user.displayName?.trim().isNotEmpty == true
                     ? user.displayName!.trim()
@@ -158,9 +154,7 @@ class CustomerSupportService {
         (normalizedComment.length < 2 || normalizedComment.length > 1000)) {
       throw ArgumentError('Comments must be between 2 and 1,000 characters.');
     }
-    await FirebaseFunctions.instance
-        .httpsCallable('updateCustomerServiceRequest')
-        .call({
+    await WorkspaceCallable.call('updateCustomerServiceRequest', {
           'ticketId': ticketId,
           'action': action,
           if (action == 'comment') 'comment': normalizedComment,

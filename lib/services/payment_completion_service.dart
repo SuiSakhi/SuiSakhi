@@ -1,3 +1,4 @@
+import 'workspace_callable.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -61,9 +62,7 @@ class PaymentCompletionService {
         return 'The customer decision deadline has passed. Please contact SuiSakhi support.';
       }
       try {
-        await FirebaseFunctions.instance
-            .httpsCallable('completeSandboxOrderAdvance')
-            .call({'orderId': orderId, 'paymentMethod': method.name});
+        await WorkspaceCallable.call('completeSandboxOrderAdvance', {'orderId': orderId, 'paymentMethod': method.name});
       } on FirebaseFunctionsException catch (error) {
         return error.message ?? 'Could not complete the advance payment.';
       } catch (_) {
@@ -138,9 +137,7 @@ class PaymentCompletionService {
   }) async {
     if (_auth.currentUser == null) return 'Sign in to pay.';
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('completeSandboxQuickCarePayment')
-          .call(<String, dynamic>{
+      await WorkspaceCallable.call('completeSandboxQuickCarePayment', <String, dynamic>{
             'orderId': orderId,
             'paymentMethod': method.name,
           });

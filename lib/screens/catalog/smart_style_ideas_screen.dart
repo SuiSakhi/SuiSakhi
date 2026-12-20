@@ -444,6 +444,7 @@ class _SmartStyleIdeasScreenState extends State<SmartStyleIdeasScreen> {
 
     final fabricSelections = <CustomerFabricPreviewSelection>[];
     var saving = false;
+    String? saveError;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -497,11 +498,16 @@ class _SmartStyleIdeasScreenState extends State<SmartStyleIdeasScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                CatalogueFabricPreviewButton(
-                  designId: design.designId,
-                  versionId: bundle.version.versionId,
-                  onSelectionChanged: (selection) =>
-                      setSheetState(() => fabricSelections.add(selection)),
+                IgnorePointer(
+                  ignoring: saving,
+                  child: CatalogueFabricPreviewButton(
+                    designId: design.designId,
+                    versionId: bundle.version.versionId,
+                    onSelectionChanged: (selection) => setSheetState(() {
+                      fabricSelections.add(selection);
+                      saveError = null;
+                    }),
+                  ),
                 ),
                 if (fabricSelections.isNotEmpty) ...[
                   const SizedBox(height: 12),
@@ -514,8 +520,11 @@ class _SmartStyleIdeasScreenState extends State<SmartStyleIdeasScreen> {
                     _FabricComparisonCard(
                       number: index + 1,
                       selection: fabricSelections[index],
-                      onRemove: () =>
-                          setSheetState(() => fabricSelections.removeAt(index)),
+                      onRemove: () {
+                        if (!saving) {
+                          setSheetState(() => fabricSelections.removeAt(index));
+                        }
+                      },
                     ),
                 ],
                 if (fabricSelections.isNotEmpty) ...[
@@ -527,12 +536,24 @@ class _SmartStyleIdeasScreenState extends State<SmartStyleIdeasScreen> {
                     ),
                   ),
                 ],
+                if (saveError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    saveError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 FilledButton.icon(
                   onPressed: saving
                       ? null
                       : () async {
-                          setSheetState(() => saving = true);
+                          setSheetState(() {
+                            saving = true;
+                            saveError = null;
+                          });
                           try {
                             if (fabricSelections.isEmpty) {
                               await CustomerWishlistService.saveDesign(
@@ -540,13 +561,11 @@ class _SmartStyleIdeasScreenState extends State<SmartStyleIdeasScreen> {
                                 catalogueVersionId: bundle.version.versionId,
                               );
                             } else {
-                              for (final selection in fabricSelections) {
-                                await CustomerWishlistService.saveDesign(
-                                  designId: design.designId,
-                                  catalogueVersionId: bundle.version.versionId,
-                                  fabricPreviewSelection: selection,
-                                );
-                              }
+                              await CustomerWishlistService.saveFabricComparisons(
+                                designId: design.designId,
+                                catalogueVersionId: bundle.version.versionId,
+                                selections: List.of(fabricSelections),
+                              );
                             }
                             if (!mounted || !sheetContext.mounted) return;
                             Navigator.of(sheetContext).pop();
@@ -560,25 +579,19 @@ class _SmartStyleIdeasScreenState extends State<SmartStyleIdeasScreen> {
                               ),
                             );
                           } on FirebaseException catch (error) {
-                            if (!mounted || !sheetContext.mounted) return;
-                            final permissionDenied =
-                                error.code == 'permission-denied' ||
-                                error.code == 'unauthorized';
-                            ScaffoldMessenger.of(this.context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  permissionDenied
-                                      ? 'Firebase blocked this wishlist save. Deploy the latest Firestore and Storage rules, then retry.'
-                                      : 'Could not save design: ${error.message ?? error.code}',
-                                ),
-                              ),
-                            );
-                          } catch (error) {
-                            if (!mounted || !sheetContext.mounted) return;
-                            ScaffoldMessenger.of(this.context).showSnackBar(
-                              SnackBar(
-                                content: Text('Could not save design: $error'),
-                              ),
+                            if (!sheetContext.mounted) return;
+                            setSheetState(() {
+                              saveError =
+                                  error.code == 'permission-denied' ||
+                                      error.code == 'unauthorized'
+                                  ? 'Your comparisons could not be uploaded. Please try again or contact support.'
+                                  : 'Could not save comparisons. Please try again. (${error.code})';
+                            });
+                          } catch (_) {
+                            if (!sheetContext.mounted) return;
+                            setSheetState(
+                              () => saveError =
+                                  'Could not save comparisons. Please try again.',
                             );
                           } finally {
                             if (sheetContext.mounted) {

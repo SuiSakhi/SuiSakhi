@@ -1,3 +1,4 @@
+import 'workspace_callable.dart';
 import 'dart:convert';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -14,7 +15,6 @@ class GarmentCareService {
 
   static final FirebaseFirestore _db = FirebaseFirestore.instance;
   static final FirebaseAuth _auth = FirebaseAuth.instance;
-  static final FirebaseFunctions _functions = FirebaseFunctions.instance;
 
   static Future<void> _refreshCompletionTemplateAuth() async {
     // Keep these Admin/Partner callables aligned with the other protected
@@ -364,16 +364,14 @@ class GarmentCareService {
     required Map<String, dynamic> pickupAddress,
     required Map<String, Map<String, dynamic>> pickupByServiceGroup,
   }) async {
-    final result = await _functions
-        .httpsCallable('createGarmentCareOrder')
-        .call({
-          'customerAccountId': accountId,
-          'customerProfileId': profileId,
-          'checkoutRequestId': checkoutRequestId,
-          'pickupAddressId': pickupAddress['addressId'],
-          'pickupByServiceGroup': pickupByServiceGroup,
-          'items': items,
-        });
+    final result = await WorkspaceCallable.call('createGarmentCareOrder', {
+      'customerAccountId': accountId,
+      'customerProfileId': profileId,
+      'checkoutRequestId': checkoutRequestId,
+      'pickupAddressId': pickupAddress['addressId'],
+      'pickupByServiceGroup': pickupByServiceGroup,
+      'items': items,
+    });
     final data = Map<String, dynamic>.from(result.data as Map);
     return (
       checkoutId: (data['checkoutId'] ?? data['cartCheckoutId'] ?? '')
@@ -387,16 +385,14 @@ class GarmentCareService {
   }
 
   static Future<Map<String, dynamic>> customerPricing() async {
-    final result = await _functions
-        .httpsCallable('getCustomerGarmentCarePricing')
-        .call();
+    final result = await WorkspaceCallable.call(
+      'getCustomerGarmentCarePricing',
+    );
     return Map<String, dynamic>.from(result.data as Map);
   }
 
   static Future<Map<String, dynamic>> adminPricing() async {
-    final result = await _functions
-        .httpsCallable('getAdminGarmentCarePricing')
-        .call();
+    final result = await WorkspaceCallable.call('getAdminGarmentCarePricing');
     return Map<String, dynamic>.from(result.data as Map);
   }
 
@@ -467,10 +463,9 @@ class GarmentCareService {
   static Future<void> ensureSubOrderNumbers(String orderId) async {
     final normalizedOrderId = orderId.trim();
     if (normalizedOrderId.isEmpty) return;
-    await _functions
-        .httpsCallable('ensureGarmentCareSubOrderNumbers')
-        .call({'orderId': normalizedOrderId})
-        .timeout(const Duration(seconds: 20));
+    await WorkspaceCallable.call('ensureGarmentCareSubOrderNumbers', {
+      'orderId': normalizedOrderId,
+    }).timeout(const Duration(seconds: 20));
   }
 
   static Stream<QuerySnapshot<Map<String, dynamic>>> customerPartnerNotes(
@@ -511,7 +506,7 @@ class GarmentCareService {
     required String invoiceId,
     required OnlinePaymentMethod method,
   }) async {
-    await _functions.httpsCallable('completeSandboxGarmentCarePayment').call({
+    await WorkspaceCallable.call('completeSandboxGarmentCarePayment', {
       'invoiceId': invoiceId,
       'paymentMethod': method.name,
     });
@@ -537,9 +532,10 @@ class GarmentCareService {
     // A delivery group is paid as one invoice. Never fall back to charging
     // each garment sub-order separately when the combined endpoint is
     // missing or cannot be invoked.
-    await _functions
-        .httpsCallable('completeSandboxGarmentCarePaymentBatch')
-        .call({'invoiceIds': normalizedIds, 'paymentMethod': method.name});
+    await WorkspaceCallable.call('completeSandboxGarmentCarePaymentBatch', {
+      'invoiceIds': normalizedIds,
+      'paymentMethod': method.name,
+    });
   }
 
   static Future<void> confirmCustomerDelivery({
@@ -548,8 +544,6 @@ class GarmentCareService {
     required String accountId,
     required String profileId,
   }) async {
-    final callable =
-        _functions.httpsCallable('confirmGarmentCareCustomerDelivery');
     final payload = {
       'shipmentId': shipmentId,
       'pin': pin,
@@ -562,7 +556,10 @@ class GarmentCareService {
     // transport failures once; never retry a wrong PIN or a workflow error.
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
-        await callable.call(payload);
+        await WorkspaceCallable.call(
+          'confirmGarmentCareCustomerDelivery',
+          payload,
+        );
         return;
       } on FirebaseFunctionsException catch (error) {
         final isTransient =
@@ -578,9 +575,8 @@ class GarmentCareService {
     required String accountId,
     required String profileId,
   }) async {
-    final result = await _functions
-        .httpsCallable('getGarmentCareDeliveryPaymentDetails')
-        .call({
+    final result =
+        await WorkspaceCallable.call('getGarmentCareDeliveryPaymentDetails', {
           'shipmentId': shipmentId,
           'partnerAccountId': accountId,
           'partnerProfileId': profileId,
@@ -594,7 +590,7 @@ class GarmentCareService {
     required String profileId,
     required double amount,
   }) async {
-    await _functions.httpsCallable('recordGarmentCarePaymentAtDelivery').call({
+    await WorkspaceCallable.call('recordGarmentCarePaymentAtDelivery', {
       'shipmentId': shipmentId,
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
@@ -605,10 +601,10 @@ class GarmentCareService {
   static Future<Map<String, dynamic>> pickupPartnerDetails(
     String shipmentId,
   ) async {
-    final result = await _functions
-        .httpsCallable('getGarmentCarePickupPartnerDetails')
-        .call({'shipmentId': shipmentId})
-        .timeout(const Duration(seconds: 20));
+    final result = await WorkspaceCallable.call(
+      'getGarmentCarePickupPartnerDetails',
+      {'shipmentId': shipmentId},
+    ).timeout(const Duration(seconds: 20));
     return Map<String, dynamic>.from(result.data as Map);
   }
 
@@ -617,15 +613,30 @@ class GarmentCareService {
     required String accountId,
     required String profileId,
   }) async {
-    final result = await _functions
-        .httpsCallable('getGarmentCarePickupWorkDetails')
-        .call({
+    final result =
+        await WorkspaceCallable.call('getGarmentCarePickupWorkDetails', {
           'shipmentId': shipmentId,
           'partnerAccountId': accountId,
           'partnerProfileId': profileId,
-        })
-        .timeout(const Duration(seconds: 20));
+        }).timeout(const Duration(seconds: 20));
     return Map<String, dynamic>.from(result.data as Map);
+  }
+
+  static Future<String> authorizeCareVoicePlayback({
+    required String jobId,
+    String? accountId,
+    String? profileId,
+  }) async {
+    final result =
+        await WorkspaceCallable.call('getGarmentCarePartnerServiceJobDetails', {
+          'jobId': jobId,
+          'requestAudioAccess': true,
+          if (accountId?.isNotEmpty == true) 'partnerAccountId': accountId,
+          if (profileId?.isNotEmpty == true) 'partnerProfileId': profileId,
+        }).timeout(const Duration(seconds: 30));
+    final path = (result.data as Map)['storagePath']?.toString() ?? '';
+    if (path.isEmpty) throw StateError('The care voice note is unavailable.');
+    return path;
   }
 
   static Future<Map<String, dynamic>> partnerServiceJobDetails({
@@ -633,14 +644,14 @@ class GarmentCareService {
     required String accountId,
     required String profileId,
   }) async {
-    final result = await _functions
-        .httpsCallable('getGarmentCarePartnerServiceJobDetails')
-        .call({
-          'jobId': jobId,
-          'partnerAccountId': accountId,
-          'partnerProfileId': profileId,
-        })
-        .timeout(const Duration(seconds: 20));
+    final result = await WorkspaceCallable.call(
+      'getGarmentCarePartnerServiceJobDetails',
+      {
+        'jobId': jobId,
+        'partnerAccountId': accountId,
+        'partnerProfileId': profileId,
+      },
+    ).timeout(const Duration(seconds: 20));
     return Map<String, dynamic>.from(result.data as Map);
   }
 
@@ -650,7 +661,7 @@ class GarmentCareService {
     required String profileId,
     required String message,
   }) async {
-    await _functions.httpsCallable('sendGarmentCarePartnerOrderNote').call({
+    await WorkspaceCallable.call('sendGarmentCarePartnerOrderNote', {
       'jobId': jobId,
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
@@ -663,7 +674,7 @@ class GarmentCareService {
     required String accountId,
     required String profileId,
   }) async {
-    await _functions.httpsCallable('acceptGarmentCarePickup').call({
+    await WorkspaceCallable.call('acceptGarmentCarePickup', {
       'shipmentId': shipmentId,
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
@@ -769,19 +780,20 @@ class GarmentCareService {
   static Future<Map<String, dynamic>> adminCustomerDetails(
     String orderId,
   ) async {
-    final result = await _functions
-        .httpsCallable('getGarmentCareOrderCustomerDetails')
-        .call({'orderId': orderId});
+    final result = await WorkspaceCallable.call(
+      'getGarmentCareOrderCustomerDetails',
+      {'orderId': orderId},
+    );
     return Map<String, dynamic>.from(result.data as Map);
   }
 
   static Future<Map<String, dynamic>> customerServicePartnerDetails(
     String jobId,
   ) async {
-    final result = await _functions
-        .httpsCallable('getGarmentCareServicePartnerDetails')
-        .call({'jobId': jobId})
-        .timeout(const Duration(seconds: 20));
+    final result = await WorkspaceCallable.call(
+      'getGarmentCareServicePartnerDetails',
+      {'jobId': jobId},
+    ).timeout(const Duration(seconds: 20));
     return Map<String, dynamic>.from(result.data as Map);
   }
 
@@ -820,7 +832,7 @@ class GarmentCareService {
     required String closeAt,
     required List<String> workingDays,
   }) async {
-    await _functions.httpsCallable('updateGarmentCarePartnerPreferences').call({
+    await WorkspaceCallable.call('updateGarmentCarePartnerPreferences', {
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
       'availableForOrders': availableForOrders,
@@ -835,7 +847,7 @@ class GarmentCareService {
     required String profileId,
     required int priority,
   }) async {
-    await _functions.httpsCallable('updateGarmentCarePartnerPriority').call({
+    await WorkspaceCallable.call('updateGarmentCarePartnerPriority', {
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
       'priority': priority,
@@ -848,7 +860,7 @@ class GarmentCareService {
     required String profileId,
     required String reason,
   }) async {
-    await _functions.httpsCallable('requestGarmentCareJobReassignment').call({
+    await WorkspaceCallable.call('requestGarmentCareJobReassignment', {
       'jobId': jobId,
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
@@ -861,7 +873,7 @@ class GarmentCareService {
     required String decision,
     String? replacementServiceId,
   }) async {
-    await _functions.httpsCallable('respondToGarmentCareItemRevision').call({
+    await WorkspaceCallable.call('respondToGarmentCareItemRevision', {
       'revisionId': revisionId,
       'decision': decision,
       'replacementServiceId': replacementServiceId,
@@ -873,7 +885,7 @@ class GarmentCareService {
     required int rating,
     required String feedback,
   }) async {
-    await _functions.httpsCallable('submitGarmentCareFeedback').call({
+    await WorkspaceCallable.call('submitGarmentCareFeedback', {
       'orderId': orderId,
       'rating': rating,
       'feedback': feedback,
@@ -884,7 +896,7 @@ class GarmentCareService {
     required String orderId,
     required String description,
   }) async {
-    await _functions.httpsCallable('reportGarmentCareWarrantyIssue').call({
+    await WorkspaceCallable.call('reportGarmentCareWarrantyIssue', {
       'orderId': orderId,
       'description': description,
     });
@@ -895,7 +907,7 @@ class GarmentCareService {
     required String partnerAccountId,
     required String partnerProfileId,
   }) async {
-    await _functions.httpsCallable('assignGarmentCareServiceJob').call({
+    await WorkspaceCallable.call('assignGarmentCareServiceJob', {
       'jobId': jobId,
       'partnerAccountId': partnerAccountId,
       'partnerProfileId': partnerProfileId,
@@ -903,9 +915,9 @@ class GarmentCareService {
   }
 
   static Future<List<Map<String, dynamic>>> partnerCandidates() async {
-    final result = await _functions
-        .httpsCallable('getGarmentCarePartnerCandidates')
-        .call();
+    final result = await WorkspaceCallable.call(
+      'getGarmentCarePartnerCandidates',
+    );
     final payload = Map<String, dynamic>.from(result.data as Map);
     return (payload['partners'] as List<dynamic>? ?? const [])
         .whereType<Map>()
@@ -918,9 +930,8 @@ class GarmentCareService {
     required String profileId,
     required String shipmentId,
   }) async {
-    final result = await _functions
-        .httpsCallable('getGarmentCareDeliveryCandidates')
-        .call({
+    final result =
+        await WorkspaceCallable.call('getGarmentCareDeliveryCandidates', {
           'partnerAccountId': accountId,
           'partnerProfileId': profileId,
           'shipmentId': shipmentId,
@@ -937,13 +948,14 @@ class GarmentCareService {
     required String profileId,
     required bool available,
   }) async {
-    await _functions
-        .httpsCallable('updateGarmentCareDeliveryPartnerAvailability')
-        .call({
-          'partnerAccountId': accountId,
-          'partnerProfileId': profileId,
-          'available': available,
-        });
+    await WorkspaceCallable.call(
+      'updateGarmentCareDeliveryPartnerAvailability',
+      {
+        'partnerAccountId': accountId,
+        'partnerProfileId': profileId,
+        'available': available,
+      },
+    );
   }
 
   static Future<void> assignReturnDeliveryPartner({
@@ -953,7 +965,7 @@ class GarmentCareService {
     required String deliveryPartnerAccountId,
     required String deliveryPartnerProfileId,
   }) async {
-    await _functions.httpsCallable('assignGarmentCareReturnPartner').call({
+    await WorkspaceCallable.call('assignGarmentCareReturnPartner', {
       'shipmentId': shipmentId,
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
@@ -969,15 +981,13 @@ class GarmentCareService {
     required String decision,
     String reasonCode = '',
   }) async {
-    await _functions
-        .httpsCallable('respondToGarmentCareDeliveryAssignment')
-        .call({
-          'shipmentId': shipmentId,
-          'partnerAccountId': accountId,
-          'partnerProfileId': profileId,
-          'decision': decision,
-          if (reasonCode.isNotEmpty) 'reasonCode': reasonCode,
-        });
+    await WorkspaceCallable.call('respondToGarmentCareDeliveryAssignment', {
+      'shipmentId': shipmentId,
+      'partnerAccountId': accountId,
+      'partnerProfileId': profileId,
+      'decision': decision,
+      if (reasonCode.isNotEmpty) 'reasonCode': reasonCode,
+    });
   }
 
   static Stream<QuerySnapshot<Map<String, dynamic>>> pickupQueue() => _db
@@ -1022,7 +1032,7 @@ class GarmentCareService {
     required String partnerAccountId,
     required String partnerProfileId,
   }) async {
-    await _functions.httpsCallable('assignGarmentCarePickup').call({
+    await WorkspaceCallable.call('assignGarmentCarePickup', {
       'shipmentId': shipmentId,
       'partnerAccountId': partnerAccountId,
       'partnerProfileId': partnerProfileId,
@@ -1039,7 +1049,7 @@ class GarmentCareService {
     Map<String, String> pickupRejectionReasons = const {},
     Map<String, String> evidencePhotosByGarmentId = const {},
   }) async {
-    await _functions.httpsCallable('recordGarmentCareHandover').call({
+    await WorkspaceCallable.call('recordGarmentCareHandover', {
       'shipmentId': shipmentId,
       'partnerAccountId': accountId,
       'partnerProfileId': profileId,
@@ -1059,19 +1069,14 @@ class GarmentCareService {
     String note = '',
     Map<String, String> treatmentRecord = const {},
   }) async {
-    await _functions
-        .httpsCallable(
-          'advanceGarmentCareServiceJob',
-          options: HttpsCallableOptions(timeout: const Duration(seconds: 130)),
-        )
-        .call({
-          'jobId': jobId,
-          'partnerAccountId': accountId,
-          'partnerProfileId': profileId,
-          'targetStatus': targetStatus,
-          'note': note,
-          if (treatmentRecord.isNotEmpty) 'treatmentRecord': treatmentRecord,
-        });
+    await WorkspaceCallable.call('advanceGarmentCareServiceJob', {
+      'jobId': jobId,
+      'partnerAccountId': accountId,
+      'partnerProfileId': profileId,
+      'targetStatus': targetStatus,
+      'note': note,
+      if (treatmentRecord.isNotEmpty) 'treatmentRecord': treatmentRecord,
+    });
   }
 
   static Future<Map<String, dynamic>> submitInspectionQuote({
@@ -1094,12 +1099,8 @@ class GarmentCareService {
     int? inspectionTemplateVersion,
     List<String> inspectionEvidencePaths = const [],
   }) async {
-    final result = await _functions
-        .httpsCallable(
-          'submitGarmentCareInspectionQuote',
-          options: HttpsCallableOptions(timeout: const Duration(seconds: 130)),
-        )
-        .call({
+    final result =
+        await WorkspaceCallable.call('submitGarmentCareInspectionQuote', {
           'jobId': jobId,
           'partnerAccountId': accountId,
           'partnerProfileId': profileId,
@@ -1127,29 +1128,31 @@ class GarmentCareService {
     required String accountId,
     required String profileId,
   }) async {
-    final result = await _functions
-        .httpsCallable('getGarmentCareInspectionContext')
-        .call({
-          'jobId': jobId,
-          'partnerAccountId': accountId,
-          'partnerProfileId': profileId,
-        });
+    final result = await WorkspaceCallable.call(
+      'getGarmentCareInspectionContext',
+      {
+        'jobId': jobId,
+        'partnerAccountId': accountId,
+        'partnerProfileId': profileId,
+      },
+    );
     return Map<String, dynamic>.from(result.data as Map);
   }
 
   static Future<Map<String, dynamic>> inspectionTemplates() async {
-    final result = await _functions
-        .httpsCallable('getGarmentCareInspectionTemplates')
-        .call();
+    final result = await WorkspaceCallable.call(
+      'getGarmentCareInspectionTemplates',
+    );
     return Map<String, dynamic>.from(result.data as Map);
   }
 
   static Future<Map<String, dynamic>> publishInspectionTemplates({
     required Map<String, dynamic> templates,
   }) async {
-    final result = await _functions
-        .httpsCallable('publishGarmentCareInspectionTemplates')
-        .call({'templates': templates});
+    final result = await WorkspaceCallable.call(
+      'publishGarmentCareInspectionTemplates',
+      {'templates': templates},
+    );
     return Map<String, dynamic>.from(result.data as Map);
   }
 
@@ -1159,9 +1162,8 @@ class GarmentCareService {
     String profileId = '',
   }) async {
     await _refreshCompletionTemplateAuth();
-    final result = await _functions
-        .httpsCallable('getGarmentCareCompletionTemplates')
-        .call({
+    final result =
+        await WorkspaceCallable.call('getGarmentCareCompletionTemplates', {
           'isAdmin': isAdmin,
           if (!isAdmin) 'partnerAccountId': accountId,
           if (!isAdmin) 'partnerProfileId': profileId,
@@ -1173,9 +1175,10 @@ class GarmentCareService {
     required List<Map<String, dynamic>> templates,
   }) async {
     await _refreshCompletionTemplateAuth();
-    final result = await _functions
-        .httpsCallable('publishGarmentCareCompletionTemplates')
-        .call({'templates': templates});
+    final result = await WorkspaceCallable.call(
+      'publishGarmentCareCompletionTemplates',
+      {'templates': templates},
+    );
     return Map<String, dynamic>.from(result.data as Map);
   }
 
@@ -1185,13 +1188,11 @@ class GarmentCareService {
     required Map<String, dynamic> template,
   }) async {
     await _refreshCompletionTemplateAuth();
-    await _functions
-        .httpsCallable('savePartnerGarmentCareCompletionTemplate')
-        .call({
-          'partnerAccountId': accountId,
-          'partnerProfileId': profileId,
-          'template': template,
-        });
+    await WorkspaceCallable.call('savePartnerGarmentCareCompletionTemplate', {
+      'partnerAccountId': accountId,
+      'partnerProfileId': profileId,
+      'template': template,
+    });
   }
 
   static Future<void> deletePartnerCompletionTemplate({
@@ -1200,13 +1201,11 @@ class GarmentCareService {
     required String templateId,
   }) async {
     await _refreshCompletionTemplateAuth();
-    await _functions
-        .httpsCallable('deletePartnerGarmentCareCompletionTemplate')
-        .call({
-          'partnerAccountId': accountId,
-          'partnerProfileId': profileId,
-          'templateId': templateId,
-        });
+    await WorkspaceCallable.call('deletePartnerGarmentCareCompletionTemplate', {
+      'partnerAccountId': accountId,
+      'partnerProfileId': profileId,
+      'templateId': templateId,
+    });
   }
 
   static Future<String> publishPricing({
@@ -1217,9 +1216,8 @@ class GarmentCareService {
     required double otherFee,
     required double logisticsAmount,
   }) async {
-    final result = await _functions
-        .httpsCallable('publishGarmentCarePricingVersion')
-        .call({
+    final result =
+        await WorkspaceCallable.call('publishGarmentCarePricingVersion', {
           'serviceRates': serviceRates,
           'itemTypeRates': itemTypeRates,
           'platformCommissionPercent': platformCommissionPercent,
@@ -1235,7 +1233,7 @@ class GarmentCareService {
     required String consentId,
     required String decision,
   }) async {
-    await _functions.httpsCallable('respondToGarmentCareConsent').call({
+    await WorkspaceCallable.call('respondToGarmentCareConsent', {
       'consentId': consentId,
       'decision': decision,
     });

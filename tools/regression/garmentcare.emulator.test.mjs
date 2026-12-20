@@ -735,3 +735,35 @@ test('Garment Care return handover still blocks when a service is unfinished', a
   assert.equal(job.get('returnWithShipmentId'), undefined);
   assert.equal(custodyEvents.size, 0);
 });
+
+test('care voice grants require the assigned approved partner and matching customer path', async () => {
+  const accountId = `${testRunId}-audio-account`;
+  const profileId = 'care-profile';
+  const orderId = `${testRunId}-audio-order`;
+  const jobId = `${testRunId}-audio-job`;
+  const customerUid = `${testRunId}-audio-customer`;
+  const scope = 'care_123';
+  const storagePath = `order_instruction_media/${customerUid}/drafts/${scope}/audio_123.m4a`;
+  partnerAccounts.add(accountId);
+  const grant = db.doc(`care_note_access/${customerUid}/recordings/${scope}/actors/care-uid`);
+  try {
+    await db.doc(`accounts/${accountId}`).set({mobileE164: '+15550000999'});
+    await db.doc(`accounts/${accountId}/profiles/${profileId}`).set({
+      role: 'partner', partnerType: 'garmentCare', status: 'active', operationalStatus: 'active',
+      activationStatus: 'active', approvalStatus: 'approved', kycStatus: 'verified',
+    });
+    await db.doc(`garment_care_orders/${orderId}`).set({customerUid});
+    await db.doc(`garment_care_service_jobs/${jobId}`).set({
+      orderId, assignedPartnerAccountId: accountId, assignedPartnerProfileId: profileId,
+      status: 'assigned', careAudioStoragePath: storagePath,
+    });
+    const args = {jobId, partnerAccountId: accountId, partnerProfileId: profileId, requestAudioAccess: true};
+    assert.deepEqual(await garmentCare.getGarmentCarePartnerServiceJobDetails.run(args, auth('care-uid')), {storagePath});
+    assert.equal((await grant.get()).get('jobId'), jobId);
+    await assert.rejects(() => garmentCare.getGarmentCarePartnerServiceJobDetails.run(
+      {...args, partnerProfileId: 'other-profile'}, auth('other')), (error) => error.code === 'permission-denied');
+  } finally {
+    await Promise.all([grant.delete(), db.doc(`garment_care_orders/${orderId}`).delete(),
+      db.doc(`garment_care_service_jobs/${jobId}`).delete()]);
+  }
+});

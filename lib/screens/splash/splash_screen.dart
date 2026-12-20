@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
+import '../../widgets/common/build_version_label.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -198,6 +199,13 @@ class _SplashScreenState extends State<SplashScreen>
                             style: AppTextStyles.bodySmall.copyWith(
                               color: Colors.white.withValues(alpha: 0.75),
                             ),
+                          ),
+                          const SizedBox(height: 16),
+                          DefaultTextStyle(
+                            style: AppTextStyles.bodySmall.copyWith(
+                              color: Colors.white.withValues(alpha: 0.85),
+                            ),
+                            child: const BuildVersionLabel(),
                           ),
                         ],
                       ),

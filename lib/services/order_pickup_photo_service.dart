@@ -19,13 +19,14 @@ class OrderPickupPhotoService {
   static Future<String> upload({
     required String orderId,
     required XFile file,
+    bool measurementNote = false,
   }) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) throw StateError('Sign in before attaching a photo.');
 
     final extension = FirebaseStorageHelpers.imageFileExt(file.path);
     final storageRef = _storage.ref(
-      'order_pickup_photos/$orderId/${user.uid}/'
+      '${measurementNote ? 'measurement_note_photos' : 'order_pickup_photos'}/$orderId/${user.uid}/'
       '${DateTime.now().microsecondsSinceEpoch}.$extension',
     );
     File? ioFile;
@@ -41,17 +42,18 @@ class OrderPickupPhotoService {
       if (data.isEmpty) throw StateError('The selected photo is empty.');
       bytes = Uint8List.fromList(data);
     }
-    final downloadUrl = await FirebaseStorageHelpers.putImageGetDownloadUrl(
-      ref: storageRef,
-      file: ioFile,
-      bytes: bytes,
+    final metadata = SettableMetadata(
       contentType: FirebaseStorageHelpers.imageContentType(
         mimeType: file.mimeType,
         path: file.path,
       ),
     );
-    if (downloadUrl == null || downloadUrl.isEmpty) {
-      throw StateError('Could not upload the pickup photo.');
+    final task = ioFile != null
+        ? storageRef.putFile(ioFile, metadata)
+        : storageRef.putData(bytes!, metadata);
+    final snapshot = await task;
+    if (snapshot.state != TaskState.success || snapshot.bytesTransferred <= 0) {
+      throw StateError('Could not upload the photo.');
     }
     return storageRef.fullPath;
   }

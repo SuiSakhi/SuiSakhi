@@ -121,6 +121,7 @@ class DressOrder {
   final Map<String, String>? measurementSubmittedValues;
   final String? measurementSubmittedUnit;
   final String? measurementPartnerCompletionNote;
+  final String? measurementPartnerNotePhotoPath;
   final DateTime? measurementAppointmentScheduledAt;
   final DateTime? measurementPartnerCompletedAt;
   final DateTime? measurementConfirmedAt;
@@ -278,6 +279,7 @@ class DressOrder {
     this.measurementSubmittedValues,
     this.measurementSubmittedUnit,
     this.measurementPartnerCompletionNote,
+    this.measurementPartnerNotePhotoPath,
     this.measurementAppointmentScheduledAt,
     this.measurementPartnerCompletedAt,
     this.measurementConfirmedAt,
@@ -641,6 +643,8 @@ class DressOrder {
       measurementSubmittedUnit: data['measurementSubmittedUnit'] as String?,
       measurementPartnerCompletionNote:
           data['measurementPartnerCompletionNote'] as String?,
+      measurementPartnerNotePhotoPath:
+          data['measurementPartnerNotePhotoPath'] as String?,
       measurementAppointmentScheduledAt:
           (data['measurementAppointmentScheduledAt'] as Timestamp?)?.toDate(),
       measurementPartnerCompletedAt:

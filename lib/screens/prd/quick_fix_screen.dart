@@ -34,15 +34,10 @@ class _QuickFixScreenState extends State<QuickFixScreen> {
   String? _addressError;
   String _slot = 'Next day — 10am–2pm';
   bool _express = false;
-  bool _submitting = false;
   bool _loadingPricing = true;
   Map<String, double> _customerRates = const {};
-  Map<String, double> _partnerRates = const {};
   double _customerVisitFee = 49;
-  double _partnerVisitFee = 49;
   double _customerExpressFee = 99;
-  double _partnerExpressFee = 99;
-  String? _pricingVersionId;
   Timer? _sameDayExpressCutoffTimer;
   static const _slots = [
     'Same day (Express) — 2pm–6pm',
@@ -74,22 +69,10 @@ class _QuickFixScreenState extends State<QuickFixScreen> {
               entry.key: ((entry.value as Map)['customerAmount'] as num)
                   .toDouble(),
         };
-        _partnerRates = {
-          for (final entry in rates.entries)
-            if (entry.value is Map &&
-                (entry.value as Map)['partnerAmount'] is num)
-              entry.key: ((entry.value as Map)['partnerAmount'] as num)
-                  .toDouble(),
-        };
         _customerVisitFee =
             (policy['homeVisitCustomerAmount'] as num?)?.toDouble() ?? 49;
-        _partnerVisitFee =
-            (policy['homeVisitPartnerAmount'] as num?)?.toDouble() ?? 49;
         _customerExpressFee =
             (policy['expressCustomerAmount'] as num?)?.toDouble() ?? 99;
-        _partnerExpressFee =
-            (policy['expressPartnerAmount'] as num?)?.toDouble() ?? 99;
-        _pricingVersionId = policy['versionId']?.toString();
         _loadingPricing = false;
       });
     } catch (_) {
@@ -134,21 +117,6 @@ class _QuickFixScreenState extends State<QuickFixScreen> {
   List<String> get _availableSlots => _slots
       .where((slot) => !slot.startsWith('Same day') || _sameDayExpressAvailable)
       .toList(growable: false);
-
-  DateTime? get _scheduledStartAt {
-    final now = DateTime.now();
-    if (_slot.startsWith('Same day')) {
-      return DateTime(now.year, now.month, now.day, 14);
-    }
-    final tomorrow = now.add(const Duration(days: 1));
-    if (_slot.startsWith('Next day') && _slot.contains('10am')) {
-      return DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 10);
-    }
-    if (_slot.startsWith('Next day') && _slot.contains('2pm')) {
-      return DateTime(tomorrow.year, tomorrow.month, tomorrow.day, 14);
-    }
-    return null;
-  }
 
   List<QuickFixService> get _bookableServices {
     const visibleIds = {
@@ -252,20 +220,6 @@ class _QuickFixScreenState extends State<QuickFixScreen> {
     return serviceTotal +
         _customerVisitFee +
         ((_express || _isExpressSlot) ? _customerExpressFee : 0);
-  }
-
-  double get _partnerEstimate {
-    var total = 0.0;
-    for (final id in _selected) {
-      final service = QuickFixService.byId(id);
-      if (service != null && !service.requiresPartnerQuote) {
-        total += _partnerRates[id] ?? service.midEstimate;
-      }
-    }
-    if (_selected.isEmpty) return 0;
-    return total +
-        _partnerVisitFee +
-        ((_express || _isExpressSlot) ? _partnerExpressFee : 0);
   }
 
   Future<void> _submit() async {
@@ -1335,7 +1289,7 @@ class _QuickFixScreenState extends State<QuickFixScreen> {
             child: SizedBox(
               height: 48,
               child: FilledButton(
-                onPressed: _submitting || _loadingPricing ? null : _submit,
+                onPressed: _loadingPricing ? null : _submit,
                 style: FilledButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
@@ -1346,7 +1300,7 @@ class _QuickFixScreenState extends State<QuickFixScreen> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    if (_submitting || _loadingPricing)
+                    if (_loadingPricing)
                       const SizedBox.square(
                         dimension: 17,
                         child: CircularProgressIndicator(

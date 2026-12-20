@@ -288,44 +288,33 @@ service firebase.storage {
         );
     }
 
-    // RELEASE BLOCKER: assigned/active-offer reads can consult the parent order,
-    // staff config, assignment state, user, and account documents. Cloud Storage
-    // permits at most two distinct Firestore documents per rule evaluation.
-    // Do not deploy this customer-fabric rule until its reads are bounded.
-    function canReadCustomerFabric(userId, scopeType, scopeId) {
-      return signedIn()
+    // The server-maintained access projection binds the order to the
+    // approved Tailor account. The live account phone is the second lookup.
+    function canReadOrderCustomerFabric(orderId, customerUid) {
+      let access = firestore.get(
+        /databases/(default)/documents/order_instruction_media_access/$(orderId)
+      ).data;
+      let phone = request.auth.token.get('phone_number', null);
+      let accountId = access.get('fabricTailorAccountId', '');
+      let until = access.get('fabricTailorAccessUntil', null);
+      return signedIn() && access.get('customerUid', null) == customerUid
         && (
-          request.auth.uid == userId
-          || isConfiguredAdmin()
-          || (scopeType == 'orders' && isConfiguredSupportAgent())
-          || (
-            scopeType == 'orders'
-            && firestore.get(
-              /databases/(default)/documents/orders/$(scopeId)
-            ).data.get('customerId', null) == userId
-            && request.auth.uid == userId
-          )
-          || (
-            scopeType == 'orders'
-            && firestore.get(
-              /databases/(default)/documents/orders/$(scopeId)
-            ).data.get('assignedTailorAccountId', null) == firestore.get(
-              /databases/(default)/documents/users/$(request.auth.uid)
-            ).data.get('accountId', null)
-            && firestore.get(
-              /databases/(default)/documents/orders/$(scopeId)
-            ).data.get('customerId', null) == userId
-            && firestore.get(
-              /databases/(default)/documents/orders/$(scopeId)
-            ).data.get('assignedTailorProfileId', null) == firestore.get(
-              /databases/(default)/documents/users/$(request.auth.uid)
-            ).data.get('activeProfileId', null)
-          )
-          || (
-            scopeType == 'orders'
-            && isCurrentOfferedTailorForOrder(scopeId, userId)
-          )
+          request.auth.uid in access.get('adminUids', [])
+          || request.auth.uid in access.get('supportUids', [])
+          || (phone is string && phone in access.get('supportPhones', []))
+          || (accountId is string && accountId.size() > 0 && phone is string
+            && (until == null || (until is timestamp && request.time < until))
+            && firestore.get(/databases/(default)/documents/accounts/$(accountId))
+              .data.get('mobileE164', null) == phone)
         );
+    }
+
+    function canReadCustomerFabric(userId, scopeType, scopeId) {
+      return signedIn() && (
+        request.auth.uid == userId
+        || (scopeType == 'orders' && canReadOrderCustomerFabric(scopeId, userId))
+        || (scopeType != 'orders' && isConfiguredAdmin())
+      );
     }
 
     function isAssignedTailorForOrder(orderId) {
@@ -364,11 +353,36 @@ service firebase.storage {
       return signedIn()
         && access.get('customerUid', null) == customerUid
         && (
-          request.auth.uid == access.get('tailorUid', null)
-          || request.auth.uid in access.get('adminUids', [])
+          request.auth.uid in access.get('adminUids', [])
           || request.auth.uid in access.get('supportUids', [])
           || (supportPhone is string && supportPhone in access.get('supportPhones', []))
         );
+    }
+
+    function canReadOrderNoteGrant(orderId, customerUid, fileName) {
+      let grant = firestore.get(
+        /databases/(default)/documents/order_note_access/$(orderId)/actors/$(request.auth.uid)
+      ).data;
+      return grant.get('customerUid', '') == customerUid
+        && grant.get('expiresAt', null) is timestamp && request.time < grant.expiresAt
+        && 'order_instruction_media/' + customerUid + '/orders/' + orderId + '/' + fileName in grant.get('paths', []);
+    }
+
+    function canReadCareVoiceNote(customerUid, scopeId, fileName) {
+      let grant = firestore.get(
+        /databases/(default)/documents/care_note_access/$(customerUid)/recordings/$(scopeId)/actors/$(request.auth.uid)
+      ).data;
+      let job = firestore.get(
+        /databases/(default)/documents/garment_care_service_jobs/$(grant.get('jobId', ''))
+      ).data;
+      return grant.get('expiresAt', null) is timestamp && request.time < grant.expiresAt
+        && (grant.get('staff', false) == true || (
+          job.get('assignedPartnerAccountId', null) == grant.get('accountId', null)
+          && job.get('assignedPartnerProfileId', null) == grant.get('profileId', null)
+          && !(job.get('status', '') in ['cancelled', 'rejected', 'queued', 'blocked'])
+        ))
+        && job.get('careAudioStoragePath', '') ==
+          'order_instruction_media/' + customerUid + '/drafts/' + scopeId + '/' + fileName;
     }
 
     // Profile photos (app path: users/{uid}/profile_*.jpg|png|heic|…)
@@ -376,9 +390,13 @@ service firebase.storage {
       allow read, write: if request.auth != null && request.auth.uid == userId;
     }
     // Owner design flats.
-    match /design_templates/{allPaths=**} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+    match /design_templates/{fileName} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+          && request.resource.size > 0
+          && request.resource.size <= 12 * 1024 * 1024
+          && request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'];
+      allow update, delete: if false;
     }
 
     // Immutable monochrome source files are scoped to their catalogue design.
@@ -386,7 +404,8 @@ service firebase.storage {
     // allow reads for that owner, configured Admins, and published designs.
     match /catalogue_designs/{designId}/versions/{versionId}/views/{viewId}/original/{fileName} {
       allow read: if canReadCatalogueDesign(designId);
-      allow create: if canWriteCatalogueDesign(designId)
+      allow create: if resource == null
+          && canWriteCatalogueDesign(designId)
           && fileName.matches('source\\.(jpg|jpeg|png|webp)')
           && request.resource.size > 0
           && request.resource.size <= 12 * 1024 * 1024
@@ -441,11 +460,13 @@ service firebase.storage {
             request.auth.uid == userId
             || (
               scopeType == 'orders'
-              && canReadOrderInstructionMedia(scopeId, userId)
+              && canReadOrderNoteGrant(scopeId, userId, fileName)
             )
             || (
               scopeType == 'drafts'
-              && (isConfiguredAdmin() || isConfiguredSupportAgent())
+              && (scopeId.matches('care_.*')
+                ? canReadCareVoiceNote(userId, scopeId, fileName)
+                : (isConfiguredAdmin() || isConfiguredSupportAgent()))
             )
           );
       allow create: if request.auth != null
@@ -470,6 +491,25 @@ service firebase.storage {
           );
       allow update: if false;
       allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // A measurement note is visible to the assigned Tailor and authorized staff.
+    match /measurement_note_photos/{orderId}/{userId}/{fileName} {
+      function noteOrder() {
+        return firestore.get(/databases/(default)/documents/orders/$(orderId)).data;
+      }
+      allow read: if signedIn() && (
+        isConfiguredAdmin() || isConfiguredSupportAgent() ||
+        isCurrentPartnerAccount(noteOrder().get('assignedTailorAccountId', null)) ||
+        isCurrentPartnerAccount(noteOrder().get('measurementPartnerAccountId', null))
+      );
+      allow create: if resource == null && signedIn() && request.auth.uid == userId
+        && noteOrder().get('assignmentStatus', null) == 'finalized'
+        && noteOrder().get('measurementStatus', null) == 'appointment_scheduled'
+        && isCurrentPartnerAccount(noteOrder().get('measurementPartnerAccountId', null))
+        && request.resource.size > 0 && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow update, delete: if false;
     }
 
     // Pickup evidence is immutable once uploaded and names its uploader so

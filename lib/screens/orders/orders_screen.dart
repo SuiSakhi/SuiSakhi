@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -15,6 +16,7 @@ import '../../core/app_state.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../profile/customer_help_support_screen.dart';
 import '../../widgets/orders/order_tracking_tag.dart';
+import '../../widgets/orders/customer_delivery_pin_dialog.dart';
 import '../../widgets/orders/garment_record_qr_dialog.dart';
 import '../../widgets/orders/pickup_photo_attachment_button.dart';
 import '../../widgets/orders/order_design_references.dart';
@@ -308,9 +310,10 @@ class _OrdersScreenState extends State<OrdersScreen> {
           .toList();
       if (missingReferences.isNotEmpty) {
         try {
-          await FirebaseFunctions.instance
-              .httpsCallable('ensureCustomerOrderTrackingId')
-              .call(<String, dynamic>{'orderIds': missingReferences});
+          await WorkspaceCallable.call(
+            'ensureCustomerOrderTrackingId',
+            <String, dynamic>{'orderIds': missingReferences},
+          );
           snap = await orderQuery.get();
         } catch (_) {
           // Continue to show the Firestore ID if reference migration is
@@ -352,9 +355,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
     if (shouldDecline != true || !mounted) return;
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('declineAcceptedTailorOrder')
-          .call({'orderId': order.id});
+      await WorkspaceCallable.call('declineAcceptedTailorOrder', {
+        'orderId': order.id,
+      });
       if (!mounted) return;
       await _refreshOrdersAndDrafts();
       if (!mounted) return;
@@ -1500,32 +1503,20 @@ Future<void> _showSampleOrderInvoice(
   final due = order.paymentStatus == PaymentStatus.fullyPaid
       ? 0.0
       : order.balanceAmount.clamp(0.0, order.price);
-  final invoiceNumber = 'SS-INV-${order.orderTrackingId ?? order.id}';
-  final issueDate = MaterialLocalizations.of(
+  final date = MaterialLocalizations.of(
     context,
   ).formatMediumDate(order.orderDate.toLocal());
-
+  final accent = AppColors.primaryDark;
   String amount(double value) => '₹${value.toStringAsFixed(2)}';
 
-  Widget row(String label, String value, {bool strong = false}) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 6),
+  Widget detail(String label, String value) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 3),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(
-          child: Text(
-            label,
-            style: strong ? const TextStyle(fontWeight: FontWeight.w700) : null,
-          ),
-        ),
+        Expanded(child: Text(label, style: const TextStyle(fontSize: 12))),
         const SizedBox(width: 12),
-        Flexible(
-          child: Text(
-            value,
-            textAlign: TextAlign.right,
-            style: strong ? const TextStyle(fontWeight: FontWeight.w700) : null,
-          ),
-        ),
+        Flexible(child: Text(value, textAlign: TextAlign.right)),
       ],
     ),
   );
@@ -1533,7 +1524,7 @@ Future<void> _showSampleOrderInvoice(
   await showDialog<void>(
     context: context,
     builder: (dialogContext) => AlertDialog(
-      title: const Text('Sample order invoice'),
+      title: const Text('Invoice preview'),
       content: SizedBox(
         width: 440,
         child: SingleChildScrollView(
@@ -1541,64 +1532,70 @@ Future<void> _showSampleOrderInvoice(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
-                'SuiSakhi · Tailoring order',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 8),
-              row('Invoice No.', invoiceNumber),
-              row('Order No.', order.orderTrackingId ?? order.id),
-              row('Issue date', issueDate),
-              const Divider(height: 24),
-              Text('Bill to', style: AppTextStyles.titleMedium),
-              row('Customer', order.orderForText),
-              if ((order.customerPhone ?? '').trim().isNotEmpty)
-                row('Phone', order.customerPhone!.trim()),
-              if ((order.deliveryAddress ?? '').trim().isNotEmpty)
-                row('Address', order.deliveryAddress!.trim()),
-              const Divider(height: 24),
-              Text('Order details', style: AppTextStyles.titleMedium),
-              row('Garment', order.dressType),
-              if ((order.designTemplateTitle ?? '').trim().isNotEmpty)
-                row('Design', order.designTemplateTitle!.trim()),
-              if ((order.fabricChoice ?? '').trim().isNotEmpty)
-                row('Selected material', order.fabricChoice!.trim()),
-              if (order.fabricPurchasedMeters != null)
-                row(
-                  'Fabric purchased',
-                  '${order.fabricPurchasedMeters!.toStringAsFixed(2)} m',
-                ),
-              const Divider(height: 24),
-              row(
-                'Stitching service · 1 garment',
-                amount(
-                  (order.price - order.approvedDesignCharge).clamp(
-                    0.0,
-                    order.price,
-                  ),
+              Text(
+                'SuiSakhi',
+                style: TextStyle(
+                  color: accent,
+                  fontFamily: 'serif',
+                  fontSize: 30,
                 ),
               ),
-              if (order.approvedDesignCharge > 0)
-                row(
-                  'Approved catalogue design',
-                  amount(order.approvedDesignCharge),
+              Text(
+                'Tax Invoice',
+                style: TextStyle(
+                  color: accent,
+                  fontFamily: 'serif',
+                  fontSize: 22,
                 ),
-              row('Total', amount(order.price), strong: true),
-              row('Amount received', amount(paid)),
-              row('Balance due', amount(due), strong: true),
-              row('Payment status', order.paymentStatus.label),
+              ),
               const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.warning.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Text(
-                  'Sample order invoice for testing. Tax has not been calculated because seller legal and GST details are not configured. This is not a statutory GST tax invoice.',
-                  style: TextStyle(fontSize: 12),
-                ),
+              const Text(
+                "Mumma's Nest Pvt Ltd.",
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const Text(
+                'BLUE RIDGE, UNIT A, TOWER 7, HINJEWADI PHASE-1, PUNE - 411057',
+                style: TextStyle(fontSize: 11),
+              ),
+              const Text(
+                'GSTIN 27AASCM3413E1ZH',
+                style: TextStyle(fontSize: 11),
+              ),
+              const Divider(height: 24),
+              detail('Order no.', order.orderTrackingId ?? order.id),
+              detail('Order date', date),
+              const SizedBox(height: 12),
+              Text(
+                'Bill to',
+                style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+              ),
+              Text(order.orderForText),
+              if ((order.deliveryAddress ?? '').trim().isNotEmpty)
+                Text('Delivery: ${order.deliveryAddress!.trim()}'),
+              const Divider(height: 24),
+              Text(
+                'Order details',
+                style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+              ),
+              Text(order.dressType),
+              if ((order.designTemplateTitle ?? '').trim().isNotEmpty)
+                Text('Design: ${order.designTemplateTitle!.trim()}'),
+              if ((order.fabricChoice ?? '').trim().isNotEmpty)
+                Text('Material: ${order.fabricChoice!.trim()}'),
+              const SizedBox(height: 8),
+              const Text(
+                'SAC 9988 · In-state tailoring GST 5% (CGST 2.5% + SGST 2.5%)',
+                style: TextStyle(fontSize: 12),
+              ),
+              const Divider(height: 24),
+              detail('Order total', amount(order.price)),
+              detail('Amount received', amount(paid)),
+              detail('Balance due', amount(due)),
+              detail('Payment status', order.paymentStatus.label),
+              const SizedBox(height: 12),
+              const Text(
+                'Preview only. A tax invoice has not been issued. Tax amounts and invoice number will appear after issuance is configured.',
+                style: TextStyle(fontSize: 11),
               ),
             ],
           ),
@@ -1672,61 +1669,6 @@ class _OrderCard extends StatelessWidget {
       'cancelled' => 'Cancelled',
       _ => order.status.label,
     };
-  }
-
-  Future<void> _showDeliveryPin(BuildContext context) async {
-    try {
-      final pin = await OrderLifecycleService.getCustomerDeliveryPin(order.id);
-      if (!context.mounted || pin.isEmpty) return;
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Delivery PIN'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                pin,
-                style: Theme.of(dialogContext).textTheme.headlineLarge
-                    ?.copyWith(
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 8,
-                    ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Share this PIN with the assigned Partner when your order is delivered.',
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      );
-    } on FirebaseFunctionsException catch (error) {
-      if (context.mounted) {
-        final message = error.code == 'not-found'
-            ? 'The delivery PIN service is not deployed to this Firebase project yet. Deploy the latest Functions and retry.'
-            : error.message ?? 'Could not load delivery PIN.';
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
-      }
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not load delivery PIN. Please retry.'),
-          ),
-        );
-      }
-    }
   }
 
   @override
@@ -2206,7 +2148,7 @@ class _OrderCard extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () => _showDeliveryPin(context),
+                onPressed: () => showCustomerDeliveryPinDialog(context, order),
                 icon: const Icon(Icons.pin_outlined),
                 label: const Text('Show delivery PIN'),
               ),
@@ -2367,7 +2309,7 @@ class _OrderCard extends StatelessWidget {
                 child: OutlinedButton.icon(
                   onPressed: () => _showSampleOrderInvoice(context, order),
                   icon: const Icon(Icons.receipt_long_outlined),
-                  label: const Text('View sample invoice'),
+                  label: const Text('View invoice preview'),
                 ),
               ),
             ],
@@ -3100,9 +3042,10 @@ class _OrderCard extends StatelessWidget {
     required bool approve,
   }) async {
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('respondQuickCareExtraCharge')
-          .call(<String, dynamic>{'orderId': order.id, 'approve': approve});
+      await WorkspaceCallable.call(
+        'respondQuickCareExtraCharge',
+        <String, dynamic>{'orderId': order.id, 'approve': approve},
+      );
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -3132,9 +3075,10 @@ class _OrderCard extends StatelessWidget {
 
   Future<void> _submitQuickCareRating(BuildContext context, int rating) async {
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('submitQuickCareRating')
-          .call(<String, dynamic>{'orderId': order.id, 'rating': rating});
+      await WorkspaceCallable.call('submitQuickCareRating', <String, dynamic>{
+        'orderId': order.id,
+        'rating': rating,
+      });
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(

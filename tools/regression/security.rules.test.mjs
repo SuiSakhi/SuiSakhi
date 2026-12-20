@@ -54,6 +54,7 @@ beforeEach(async () => {
         assignedTailorProfileId: 'tailor-profile',
         measurementPartnerAccountId: 'acct-measurement',
         measurementPartnerProfileId: 'measurement-profile',
+        measurementStatus: 'appointment_scheduled',
         inboundPickupPartnerAccountId: 'acct-measurement',
         inboundPickupPartnerProfileId: 'delivery-profile',
         inboundPickupPartnerType: 'deliveryPartner',
@@ -78,10 +79,40 @@ beforeEach(async () => {
         status: 'offered',
         activeCandidate: {accountId: 'acct-tailor', profileId: 'tailor-profile'},
       }),
+      db.doc(`order_note_access/${orderId}/actors/tailor-uid`).set({
+        customerUid: 'customer-uid',
+        paths: [`order_instruction_media/customer-uid/orders/${orderId}/voice.m4a`,
+          `order_instruction_media/customer-uid/orders/${orderId}/video.mp4`],
+        expiresAt: new Date(Date.now() + 60000),
+      }),
+      db.doc(`order_note_access/${offeredOrderId}/actors/tailor-uid`).set({
+        customerUid: 'customer-uid',
+        paths: [`order_instruction_media/customer-uid/orders/${offeredOrderId}/voice.m4a`,
+          `order_instruction_media/customer-uid/orders/${offeredOrderId}/video.mp4`],
+        expiresAt: new Date(Date.now() + 60000),
+      }),
+      ...[orderId, offeredOrderId].flatMap((id) => ['admin-uid', 'support-uid'].map((uid) =>
+        db.doc(`order_note_access/${id}/actors/${uid}`).set({
+          customerUid: 'customer-uid',
+          paths: [`order_instruction_media/customer-uid/orders/${id}/voice.m4a`,
+            `order_instruction_media/customer-uid/orders/${id}/video.mp4`],
+          expiresAt: new Date(Date.now() + 60000),
+        }))),
+      db.doc('garment_care_service_jobs/care-job').set({
+        assignedPartnerAccountId: 'acct-care', assignedPartnerProfileId: 'care-profile',
+        status: 'assigned',
+        careAudioStoragePath: 'order_instruction_media/customer-uid/drafts/care_123/audio_123.m4a',
+      }),
+      db.doc('care_note_access/customer-uid/recordings/care_123/actors/care-uid').set({
+        jobId: 'care-job', accountId: 'acct-care', profileId: 'care-profile',
+        staff: false, expiresAt: new Date(Date.now() + 60000),
+      }),
       db.doc(`order_instruction_media_access/${orderId}`).set({
         orderId,
         customerUid: 'customer-uid',
         tailorUid: 'tailor-uid',
+        fabricTailorAccountId: 'acct-tailor',
+        fabricTailorAccessUntil: null,
         adminUids: ['admin-uid'],
         supportUids: ['support-uid'],
         supportPhones: [],
@@ -90,6 +121,8 @@ beforeEach(async () => {
         orderId: offeredOrderId,
         customerUid: 'customer-uid',
         tailorUid: 'tailor-uid',
+        fabricTailorAccountId: 'acct-tailor',
+        fabricTailorAccessUntil: new Date(Date.now() + 600000),
         adminUids: ['admin-uid'],
         supportUids: ['support-uid'],
         supportPhones: [],
@@ -103,6 +136,10 @@ beforeEach(async () => {
         .put(Buffer.from('quickcare-evidence'), {contentType: 'image/jpeg'}),
       storage.ref(`customer_fabrics/customer-uid/orders/${offeredOrderId}/design/front.jpg`)
         .put(Buffer.from('design-reference'), {contentType: 'image/jpeg'}),
+      storage.ref('order_instruction_media/customer-uid/drafts/care_123/audio_123.m4a')
+        .put(Buffer.from('care-voice'), {
+          contentType: 'audio/mp4', customMetadata: {customerUid: 'customer-uid'},
+        }),
       storage.ref(`order_instruction_media/customer-uid/orders/${orderId}/voice.m4a`)
         .put(Buffer.from('voice-note'), {
           contentType: 'audio/mp4',
@@ -134,6 +171,22 @@ function user(uid, phone) {
 function getStorageUrl(uid, path, phone) {
   return user(uid, phone).storage().ref(path).getDownloadURL();
 }
+
+test('signed-in customers can save their own profile and load role configuration', async () => {
+  const customerDb = user('profile-owner-uid').firestore();
+  const strangerDb = user('profile-stranger-uid').firestore();
+
+  await assertSucceeds(customerDb.doc('users/profile-owner-uid').set({
+    name: 'UAT Customer',
+    role: 'customer',
+  }));
+  await assertSucceeds(customerDb.doc('users/profile-owner-uid').get());
+  await assertSucceeds(customerDb.doc('config/admin').get());
+  await assertFails(strangerDb.doc('users/profile-owner-uid').get());
+  await assertFails(strangerDb.doc('users/profile-owner-uid').set({
+    role: 'owner',
+  }));
+});
 
 test('Firestore order reads are scoped to the customer, assigned partner, current offer, and operations staff', async () => {
   const owner = user('customer-uid').firestore();
@@ -216,8 +269,21 @@ test('unrelated customers and partners cannot read another category order photo'
 test('the current offered Tailor can read customer-selected order design media', async () => {
   const path = `customer_fabrics/customer-uid/orders/${offeredOrderId}/design/front.jpg`;
   await assertSucceeds(getStorageUrl('customer-uid', path));
-  await assertSucceeds(getStorageUrl('tailor-uid', path));
-  await assertFails(getStorageUrl('other-uid', path));
+  await assertSucceeds(getStorageUrl('tailor-uid', path, '+15550000101'));
+  await assertSucceeds(getStorageUrl('admin-uid', path));
+  await assertSucceeds(getStorageUrl('support-uid', path));
+  await assertFails(getStorageUrl('tailor-uid', path, '+15550000104'));
+  await assertFails(getStorageUrl('other-uid', path, '+15550000104'));
+});
+
+test('expired and revoked offers cannot read customer fabric', async () => {
+  const path = `customer_fabrics/customer-uid/orders/${offeredOrderId}/design/front.jpg`;
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`order_instruction_media_access/${offeredOrderId}`)
+      .update({fabricTailorAccessUntil: new Date(Date.now() - 60000)});
+  });
+  await assertFails(getStorageUrl('tailor-uid', path, '+15550000101'));
+  await assertSucceeds(getStorageUrl('customer-uid', path));
 });
 
 test('order instruction recordings are readable by the owner, assigned or offered Tailor, Admin, and Helpdesk', async () => {
@@ -235,6 +301,37 @@ test('order instruction recordings are readable by the owner, assigned or offere
   await assertFails(getStorageUrl('other-uid', assignedPath));
 });
 
+test('care voice playback requires a current grant for the assigned job', async () => {
+  const path = 'order_instruction_media/customer-uid/drafts/care_123/audio_123.m4a';
+  await assertSucceeds(getStorageUrl('customer-uid', path));
+  await assertSucceeds(getStorageUrl('care-uid', path));
+  await assertFails(getStorageUrl('stranger-uid', path));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc('garment_care_service_jobs/care-job')
+      .update({assignedPartnerAccountId: 'different-account'});
+  });
+  await assertFails(getStorageUrl('care-uid', path));
+});
+
+test('clients cannot create or extend playback grants', async () => {
+  await assertFails(user('stranger-uid').firestore()
+    .doc(`order_note_access/${orderId}/actors/stranger-uid`).set({
+      customerUid: 'customer-uid', paths: ['private'], expiresAt: new Date(Date.now() + 60000),
+    }));
+  await assertFails(user('care-uid').firestore()
+    .doc('care_note_access/customer-uid/recordings/care_123/actors/care-uid')
+    .update({expiresAt: new Date(Date.now() + 600000)}));
+});
+
+test('expired order playback grants cannot be used', async () => {
+  const path = `order_instruction_media/customer-uid/orders/${orderId}/voice.m4a`;
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`order_note_access/${orderId}/actors/tailor-uid`)
+      .update({expiresAt: new Date(Date.now() - 60000)});
+  });
+  await assertFails(getStorageUrl('tailor-uid', path));
+});
+
 test('only an assigned partner may upload order pickup evidence', async () => {
   const path = `order_pickup_photos/${orderId}/measurement-uid/new.jpg`;
   await assertSucceeds(user('measurement-uid', '+15550000102').storage().ref(path)
@@ -242,4 +339,68 @@ test('only an assigned partner may upload order pickup evidence', async () => {
   await assertFails(user('stranger-uid').storage()
     .ref(`order_pickup_photos/${orderId}/stranger-uid/new.jpg`)
     .put(Buffer.from('unauthorized'), {contentType: 'image/jpeg'}));
+});
+
+test('delivery workspace queries only assigned orders', async () => {
+  const delivery = user('delivery-uid').firestore();
+  await assertSucceeds(delivery.collection('orders').where('deliveryPartnerAccountId', '==', 'acct-delivery').get());
+  await assertSucceeds(delivery.collection('orders').where('outboundHandoverPartnerAccountId', '==', 'acct-delivery').get());
+  await assertSucceeds(delivery.collection('orders').where('inboundPickupPartnerAccountId', '==', 'acct-delivery').get());
+  await assertSucceeds(delivery.collection('orders').where('deliveryPartnerId', '==', 'delivery-uid').get());
+  await assertFails(delivery.collection('orders').where('status', '==', 'readyForPickup').get());
+  await assertFails(delivery.collection('orders').where('deliveryPartnerAccountId', '==', 'acct-other').get());
+});
+
+test('a customer can save two private fabric comparisons and their previews', async () => {
+  const customer = user('comparison-customer');
+  const stranger = user('comparison-stranger');
+  const db = customer.firestore();
+  const storage = customer.storage();
+  for (const id of ['comparison-one', 'comparison-two']) {
+    const root = `customer_fabrics/comparison-customer/wishlists/${id}/asset`;
+    const photo = `${root}/fabric_photo.jpg`;
+    const preview = `${root}/selected_preview_front.jpg`;
+    for (const path of [photo, preview]) {
+      await assertSucceeds(storage.ref(path).put(Buffer.from('image'), {contentType: 'image/jpeg'}));
+      await assertSucceeds(storage.ref(path).getDownloadURL());
+      await assertFails(stranger.storage().ref(path).getDownloadURL());
+      await assertFails(stranger.storage().ref(path).put(Buffer.from('image'), {contentType: 'image/jpeg'}));
+    }
+    await assertSucceeds(db.doc(`customer_wishlists/comparison-customer/items/${id}`).set({
+      designId: 'design', catalogueVersionId: 'version',
+      fabricPhotoStoragePath: photo, fabricPreviewStoragePath: preview,
+      fabricMetadata: {designId: 'design', catalogueVersionId: 'version',
+        viewType: 'front', previews: [{storagePath: preview, viewType: 'front'}]},
+      savedAt: new Date(),
+    }));
+  }
+  const saved = await db.collection('customer_wishlists/comparison-customer/items').get();
+  if (saved.size !== 2) throw new Error('Both comparisons must be saved separately.');
+});
+
+
+test('handwritten measurement notes are private and only the assigned partner can upload', async () => {
+  const path = `measurement_note_photos/${orderId}/measurement-uid/note.jpg`;
+  const storage = user('measurement-uid', '+15550000102').storage();
+  await assertSucceeds(storage.ref(path).put(Buffer.from('note'), {contentType: 'image/jpeg'}));
+  await assertSucceeds(user('tailor-uid', '+15550000101').storage().ref(path).getDownloadURL());
+  await assertSucceeds(user('admin-uid').storage().ref(path).getDownloadURL());
+  await assertFails(user('other-uid', '+15550000104').storage().ref(path).getDownloadURL());
+  await assertFails(user('other-uid', '+15550000104').storage()
+    .ref(`measurement_note_photos/${orderId}/other-uid/note.jpg`)
+    .put(Buffer.from('note'), {contentType: 'image/jpeg'}));
+  await assertFails(storage.ref(`measurement_note_photos/${orderId}/measurement-uid/file.txt`)
+    .put(Buffer.from('text'), {contentType: 'text/plain'}));
+  await assertFails(storage.ref(path).put(Buffer.from('replacement'), {contentType: 'image/jpeg'}));
+});
+
+test('authorized operations staff can watch recent order updates', async () => {
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await context.firestore().doc(`orders/${orderId}`).update({updatedAt: new Date()});
+  });
+  const latest = db => db.collection('orders').orderBy('updatedAt', 'desc').limit(1).get();
+  const result = await assertSucceeds(latest(user('admin-uid').firestore()));
+  if (result.empty) throw new Error('Expected the latest updated order.');
+  await assertSucceeds(latest(user('support-uid').firestore()));
+  await assertFails(latest(user('other-uid', '+15550000104').firestore()));
 });

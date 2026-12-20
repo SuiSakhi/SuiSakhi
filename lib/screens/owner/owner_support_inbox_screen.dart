@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -86,9 +87,7 @@ class _OwnerSupportInboxScreenState extends State<OwnerSupportInboxScreen> {
     _ordersRequestActive = true;
     if (!_ordersLoaded && mounted) setState(() => _ordersLoading = true);
     try {
-      final response = await FirebaseFunctions.instance
-          .httpsCallable('listHelpdeskOrders')
-          .call(<String, dynamic>{'limit': 500});
+      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'limit': 500});
       final payload = Map<String, dynamic>.from(response.data as Map);
       final orders = (payload['orders'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -730,9 +729,7 @@ class _EditSupportTicketSheetState extends State<_EditSupportTicketSheet> {
       }
       // Refresh the existing Firebase session; this does not request a phone OTP.
       await user.getIdToken(true);
-      await FirebaseFunctions.instance
-          .httpsCallable('listHelpdeskOrders')
-          .call(<String, dynamic>{
+      await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{
             'action': 'updateHelpdeskTicket',
             'ticketId': widget.ticketId,
             'status': _status,

@@ -18,6 +18,7 @@ import '../../services/partner_service.dart';
 import '../../widgets/address/address_form_section.dart';
 import '../../widgets/capability/capability_multi_selector.dart';
 import '../../widgets/partner/partner_basic_details_section.dart';
+import '../../widgets/partner/service_area_pincode_field.dart';
 import '../../widgets/schedule/operating_schedule_field.dart';
 
 // ============================================================================
@@ -792,17 +793,13 @@ class _MeasurementPartnerApplicationScreenState
           ),
           const SizedBox(height: 14),
 
-          TextFormField(
+          ServiceAreaPincodeField(
             controller: _serviceAreaPincodesController,
             readOnly: !_isEditable,
-            keyboardType: TextInputType.text,
-            decoration: const InputDecoration(
-              labelText: 'Service-area pincodes',
-              hintText: 'Example: 411001, 411002',
-              prefixIcon: Icon(Icons.route_outlined),
-              border: OutlineInputBorder(),
-              helperText: 'Optional. Separate multiple pincodes with commas.',
-            ),
+            anyDescription:
+                'Choose ANY if you can serve every supported measurement location.',
+            emptyDescription:
+                'Leaving this blank also allows all locations in the current matching rules.',
           ),
           const SizedBox(height: 14),
 
@@ -997,7 +994,7 @@ class _MeasurementPartnerApplicationScreenState
   MeasurementPartnerDetails _buildMeasurementPartnerDetails() {
     return MeasurementPartnerDetails(
       serviceAddress: _businessAddress,
-      serviceAreaPincodes: _commaSeparatedValues(
+      serviceAreaPincodes: parseServiceAreaPincodes(
         _serviceAreaPincodesController.text,
       ),
       maximumTravelDistanceKm: _positiveDoubleOrNull(
@@ -1014,20 +1011,6 @@ class _MeasurementPartnerApplicationScreenState
       ),
       serviceNotes: _normalizedOptionalText(_serviceNotesController.text),
     );
-  }
-
-  List<String> _commaSeparatedValues(String rawValue) {
-    final values = <String>{};
-
-    for (final rawItem in rawValue.split(',')) {
-      final normalizedValue = rawItem.trim();
-
-      if (normalizedValue.isNotEmpty) {
-        values.add(normalizedValue);
-      }
-    }
-
-    return values.toList(growable: false);
   }
 
   int? _nonNegativeIntOrNull(String rawValue) {
