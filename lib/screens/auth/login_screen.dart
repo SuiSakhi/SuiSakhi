@@ -120,6 +120,61 @@ String _formatPhoneVerifyError(FirebaseAuthException e) {
   }
 }
 
+/// Debug-only sign-in for pre-created synthetic staging identities.
+class _StagingSignInDialog extends StatefulWidget {
+  const _StagingSignInDialog();
+
+  @override
+  State<_StagingSignInDialog> createState() => _StagingSignInDialogState();
+}
+
+class _StagingSignInDialogState extends State<_StagingSignInDialog> {
+  final _email = TextEditingController();
+  final _password = TextEditingController();
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('UAT-Staging test sign-in'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Test email'),
+            ),
+            TextField(
+              controller: _password,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Test password'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        TextButton(
+          onPressed: () =>
+              Navigator.pop(context, (_email.text.trim(), _password.text)),
+          child: const Text('Sign in'),
+        ),
+      ],
+    );
+  }
+}
+
 class LoginScreen extends StatefulWidget {
   /// Null means the route was reached without an explicit Welcome choice, such
   /// as during the Firebase reCAPTCHA URL round-trip.
@@ -1314,6 +1369,40 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Future<void> _signInToStaging() async {
+    if (!kDebugMode ||
+        Firebase.app().options.projectId != 'suisakhi-uat-staging') {
+      return;
+    }
+    final credentials = await showDialog<(String, String)>(
+      context: context,
+      builder: (_) => const _StagingSignInDialog(),
+    );
+    if (credentials == null) return;
+    _phoneAuthModel.setLoading(true);
+    try {
+      final result = await FirebaseAuth.instance.signInWithEmailAndPassword(
+        email: credentials.$1,
+        password: credentials.$2,
+      );
+      final user = result.user;
+      if (user == null || user.phoneNumber == null) {
+        await FirebaseAuth.instance.signOut();
+        _phoneAuthModel.setFailed('This staging test account is unavailable.');
+        return;
+      }
+      await _finishPhoneSignIn(user, Stopwatch()..start());
+    } on FirebaseAuthException {
+      _phoneAuthModel.setFailed(
+        'Staging sign-in failed. Check the test credentials.',
+      );
+    } catch (_) {
+      _phoneAuthModel.setFailed('Could not finish staging sign-in.');
+    } finally {
+      _phoneAuthModel.setLoading(false);
+    }
+  }
+
   Widget _buildPhoneOtpPage() {
     final m = _phoneAuthModel;
     final phoneCtrl = m.phoneController;
@@ -1677,6 +1766,13 @@ class _LoginScreenState extends State<LoginScreen> {
               ],
               const SizedBox(height: 20),
               primaryButton(),
+              if (kDebugMode &&
+                  Firebase.app().options.projectId == 'suisakhi-uat-staging' &&
+                  !m.otpStep)
+                TextButton(
+                  onPressed: m.loading ? null : _signInToStaging,
+                  child: const Text('UAT-Staging test sign-in'),
+                ),
             ],
           ),
         );
