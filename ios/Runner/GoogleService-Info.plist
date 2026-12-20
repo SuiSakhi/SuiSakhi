@@ -3,17 +3,17 @@
 <plist version="1.0">
 <dict>
 	<key>API_KEY</key>
-	<string>AIzaSyAP1COTbhEQ9f7zD95M7fjPbx4qUVXEECM</string>
+	<string>AIzaSyDEyzMWTO0p50eEkQkfTTrJSh3P4z0dujw</string>
 	<key>GCM_SENDER_ID</key>
-	<string>676114589398</string>
+	<string>357381953456</string>
 	<key>PLIST_VERSION</key>
 	<string>1</string>
 	<key>BUNDLE_ID</key>
-	<string>com.suisakhi.app</string>
+	<string>com.suisakhi.app.uat.staging</string>
 	<key>PROJECT_ID</key>
-	<string>suisakhi-uat</string>
+	<string>suisakhi-uat-staging</string>
 	<key>STORAGE_BUCKET</key>
-	<string>suisakhi-uat.firebasestorage.app</string>
+	<string>suisakhi-uat-staging.firebasestorage.app</string>
 	<key>IS_ADS_ENABLED</key>
 	<false></false>
 	<key>IS_ANALYTICS_ENABLED</key>
@@ -25,6 +25,6 @@
 	<key>IS_SIGNIN_ENABLED</key>
 	<true></true>
 	<key>GOOGLE_APP_ID</key>
-	<string>1:676114589398:ios:9bc7ce15677e5cc3044b77</string>
+	<string>1:357381953456:ios:7ae61609eae89d71f2e875</string>
 </dict>
 </plist>

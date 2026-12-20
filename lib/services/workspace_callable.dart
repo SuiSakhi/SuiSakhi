@@ -121,7 +121,7 @@ class WorkspaceCallable {
     dynamic data,
   ]) {
     final functions = FirebaseFunctions.instance;
-    if (Firebase.app().options.projectId == 'suisakhi-uat' &&
+    if (['suisakhi-uat', 'suisakhi-uat-staging'].contains(Firebase.app().options.projectId) &&
         _operations.contains(name)) {
       return functions.httpsCallable('workspaceOperationsV2', options: HttpsCallableOptions(
         timeout: const Duration(seconds: 180),

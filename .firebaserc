@@ -1,6 +1,6 @@
 {
   "projects": {
-    "default": "suisakhi-uat"
+    "default": "suisakhi-uat-staging"
   },
   "targets": {},
   "etags": {}

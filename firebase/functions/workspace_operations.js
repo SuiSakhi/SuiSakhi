@@ -113,7 +113,7 @@ const OPERATIONS = new Set([
 ]);
 
 async function dispatchWorkspaceOperation(request, getHandlers, projectId) {
-  if (projectId !== "suisakhi-uat") {
+  if (projectId !== "suisakhi-uat-staging") {
     throw new HttpsError("failed-precondition", "This service is available only in UAT.");
   }
   if (!request.auth) {
@@ -154,7 +154,7 @@ function createWorkspaceOperations(getHandlers) {
   return onCall({
     region: "us-central1", timeoutSeconds: 180, memory: "256MiB",
     enforceAppCheck: true, invoker: "private", preserveExternalChanges: true,
-    serviceAccount: "workspace-ops-uat@suisakhi-uat.iam.gserviceaccount.com",
+    serviceAccount: "workspace-ops-staging@suisakhi-uat-staging.iam.gserviceaccount.com",
   }, (request) => dispatchWorkspaceOperation(request, getHandlers,
       getProjectId()));
 }

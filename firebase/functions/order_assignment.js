@@ -4490,6 +4490,7 @@ async function googleCalendarRequest(url, method, accessToken, body) {
 }
 
 async function googleCalendarAccessToken() {
+  if (process.env.GCLOUD_PROJECT === "suisakhi-uat-staging") throw new Error("Calendar integration is disabled in staging.");
   let oauth;
   try {
     oauth = JSON.parse(process.env[GOOGLE_CALENDAR_OAUTH_SECRET] || "{}");
@@ -4738,6 +4739,7 @@ function appointmentTimeLabel(appointmentAt) {
 }
 
 async function sendMeasurementAppointmentWhatsApp({to, recipientName, appointmentAt, meetLink}) {
+  if (process.env.GCLOUD_PROJECT === "suisakhi-uat-staging") return "disabled_in_staging";
   const whatsapp = asMap(functions.config().whatsapp);
   const token = text(process.env.WHATSAPP_TOKEN || whatsapp.token);
   const phoneNumberId = text(process.env.WHATSAPP_PHONE_NUMBER_ID || whatsapp.phone_number_id);

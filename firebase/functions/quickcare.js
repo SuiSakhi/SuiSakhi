@@ -871,6 +871,7 @@ function recordQuickCareCustomerPayment(tx, orderRef, order, payment) {
 }
 
 async function callRazorpay(path, {method = "GET", body, keyId, keySecret}) {
+  if (process.env.GCLOUD_PROJECT === "suisakhi-uat-staging") throw new Error("Payments are disabled in staging.");
   let response;
   try {
     response = await fetch(`https://api.razorpay.com/v1/${path}`, {

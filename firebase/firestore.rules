@@ -521,51 +521,54 @@ service cloud.firestore {
       allow read, write: if signedIn() && request.auth.uid == userId;
     }
 
-    // One doc per mobile (digits-only id). Anyone can read a single doc to show
-    // "already registered as …" before OTP. Only the signed-in user may write their row.
+    // One document per mobile number. Access requires the matching phone claim.
     // =====================================================
     // RULE-ID: COLL-PHONE-REGISTRY
     // ACTOR: Applicant
     // RESOURCE: Phone registry
     // OPERATION: Read registration state and maintain own row
-    // PURPOSE: Supports pre-OTP single-document lookup and authenticated ownership writes.
+    // PURPOSE: Restricts registry access to the verified phone owner.
     // =====================================================
-    match /phoneRegistry/{digits} {
-      allow get: if true;
-      allow list: if false;
-      // uid/role required; name optional (some clients send it later). All scalar types must match.
-      allow create, update: if signedIn()
-          && request.resource.data.uid is string
-          && request.resource.data.uid == request.auth.uid
-          && request.resource.data.role is string
-          && (!('name' in request.resource.data)
-              || request.resource.data.name is string);
-      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    function ownsPhoneRegistryId(digits) {
+      return hasAuthenticatedPhone()
+        && digits == request.auth.token.phone_number.replace('[^0-9]', '');
     }
-    // Mobile-to-account lookup used after Firebase phone authentication.
-    //
-    // The document ID is normalized as:
-    // m_<country code and mobile digits>
-    // Example: m_919850799272
-    //
-    // A signed-in user may read the lookup required to restore the
-    // generated SuiSakhi account and selected customer profile.
-    // =====================================================
-    // RULE-ID: COLL-MOBILE-ACCOUNTS
-    // ACTOR: Authenticated user
-    // RESOURCE: Mobile-account mapping
-    // OPERATION: Restore or establish account mapping
-    // PURPOSE: Maps a normalized mobile identifier to a generated SuiSakhi account.
-    // =====================================================
-    match /mobile_accounts/{mobileAccountId} {
-      allow read: if signedIn();
 
-      // Account mapping must be created and maintained only through
-      // the controlled application account-foundation flow.
-      allow create, update: if signedIn()
+    match /phoneRegistry/{digits} {
+      allow get: if ownsPhoneRegistryId(digits);
+      allow list: if false;
+      allow create: if ownsPhoneRegistryId(digits)
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role is string
+        && request.resource.data.get('name', '') is string;
+      allow update: if ownsPhoneRegistryId(digits)
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.role is string
+        && request.resource.data.get('name', '') is string;
+      allow delete: if ownsPhoneRegistryId(digits)
+        && resource.data.uid == request.auth.uid;
+    }
+
+    function ownsMobileAccountId(id) {
+      return hasAuthenticatedPhone()
+        && id == 'm_' + request.auth.token.phone_number.replace('[^0-9]', '');
+    }
+
+    function validMobileAccountMapping() {
+      return request.resource.data.mobileE164 == request.auth.token.phone_number
         && request.resource.data.accountId is string
-        && request.resource.data.accountId.size() > 0;
+        && request.resource.data.accountId.matches('^[A-Za-z0-9_-]+$')
+        && getAfter(/databases/$(database)/documents/accounts/$(request.resource.data.accountId)).data.mobileE164
+           == request.auth.token.phone_number;
+    }
 
+    match /mobile_accounts/{mobileAccountId} {
+      allow get: if ownsMobileAccountId(mobileAccountId);
+      allow list: if false;
+      allow create: if ownsMobileAccountId(mobileAccountId) && validMobileAccountMapping();
+      allow update: if ownsMobileAccountId(mobileAccountId) && validMobileAccountMapping()
+        && request.resource.data.accountId == resource.data.accountId;
       allow delete: if false;
     }
     // Account and account-owned profile context.
@@ -585,9 +588,12 @@ service cloud.firestore {
         && request.resource.data.mobileE164
             == request.auth.token.phone_number;
 
-      allow read, update: if hasAuthenticatedPhone()
-        && resource.data.mobileE164
-            == request.auth.token.phone_number;
+      allow read: if hasAuthenticatedPhone()
+        && resource.data.mobileE164 == request.auth.token.phone_number;
+      allow update: if hasAuthenticatedPhone()
+        && resource.data.mobileE164 == request.auth.token.phone_number
+        && request.resource.data.mobileE164 == resource.data.mobileE164
+        && request.resource.data.accountId == accountId;
 
       allow delete: if false;
 
@@ -2073,10 +2079,10 @@ service cloud.firestore {
               ])));
       // Production orders are immutable to clients after submission. The
       // Admin SDK in trusted Cloud Functions owns assignment/payment changes;
-      // existing non-production test orders retain their current behavior.
-      allow update: if signedIn() && resource.data.assignmentVersion != 'v1'
+      // configured admins may maintain legacy orders.
+      allow update: if isConfiguredAdmin() && resource.data.get('assignmentVersion', '') != 'v1'
           && catalogueOrderCheckoutAllowed(request.resource.data);
-      allow delete: if signedIn() && resource.data.assignmentVersion != 'v1';
+      allow delete: if isConfiguredAdmin() && resource.data.get('assignmentVersion', '') != 'v1';
 
       match /events/{eventId} {
         allow read: if canReadOrderRecord(orderId);
@@ -3078,10 +3084,13 @@ service cloud.firestore {
     // ACTOR: Authenticated user
     // RESOURCE: Subscription
     // OPERATION: Read or write subscription
-    // PURPOSE: Retains current authenticated access pending plan-specific hardening.
+    // PURPOSE: Allows verified owners to read and configured admins to manage subscriptions.
     // =====================================================
     match /subscriptions/{docId} {
-      allow read, write: if signedIn();
+      allow get: if isConfiguredAdmin() || (signedIn()
+        && request.auth.token.get('email_verified', false) == true
+        && request.auth.token.get('email', '') == docId);
+      allow list, create, update, delete: if isConfiguredAdmin();
     }
   }
 }

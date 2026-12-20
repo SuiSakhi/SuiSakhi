@@ -22,7 +22,8 @@ async function isRoutingStaff(auth) {
 exports.getTailoringOrderPhotoPreview = onCall({
   region: "us-central1",
   enforceAppCheck: true,
-  serviceAccount: "workspace-ops-uat@suisakhi-uat.iam.gserviceaccount.com",
+  invoker: "private", preserveExternalChanges: true,
+  serviceAccount: "workspace-ops-staging@suisakhi-uat-staging.iam.gserviceaccount.com",
   memory: "512MiB",
   timeoutSeconds: 60,
   maxInstances: 3,
@@ -30,7 +31,7 @@ exports.getTailoringOrderPhotoPreview = onCall({
 }, async (request) => {
   if (!request.auth) throw new HttpsError("unauthenticated", "Sign in required.");
   const project = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT;
-  if (project !== "suisakhi-uat") throw new HttpsError("failed-precondition", "UAT only.");
+  if (project !== "suisakhi-uat-staging") throw new HttpsError("failed-precondition", "UAT only.");
   const photo = parseOrderPhotoPath(request.data && request.data.storagePath);
   if (!photo) throw new HttpsError("invalid-argument", "Invalid order photo.");
   const snapshot = await db.collection("orders").doc(photo.orderId).get();
@@ -51,7 +52,7 @@ exports.getTailoringOrderPhotoPreview = onCall({
     throw new HttpsError("permission-denied", "This order photo is unavailable to this account.");
   }
 
-  const bucket = admin.storage().bucket("suisakhi-uat.firebasestorage.app");
+  const bucket = admin.storage().bucket("suisakhi-uat-staging.firebasestorage.app");
   const file = bucket.file(photo.path);
   let metadata;
   try {

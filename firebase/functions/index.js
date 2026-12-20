@@ -88,37 +88,6 @@ exports.selectCatalogueViewCandidate =
 exports.generateCatalogueFabricPreviews =
   catalogueAiFunctions.generateCatalogueFabricPreviews;
 
-// UAT uses a separately deployed, App Check protected callable while the
-// original endpoint remains available to existing clients.
-exports.generateCatalogueFabricPreviewsV2 = onCallV2(
-  {
-    region: "us-central1",
-    timeoutSeconds: 540,
-    memory: "1GiB",
-    concurrency: 1,
-    enforceAppCheck: true,
-    invoker: "private",
-    preserveExternalChanges: true,
-    serviceAccount: "fabric-preview-uat@suisakhi-uat.iam.gserviceaccount.com",
-  },
-  async (request) => {
-    try {
-      return await catalogueAiFunctions.generateCatalogueFabricPreviews.run(
-        request.data, { auth: request.auth, app: request.app },
-      );
-    } catch (error) {
-      if (error instanceof functions.https.HttpsError) {
-        throw new HttpsErrorV2(error.code, error.message, error.details);
-      }
-      functions.logger.error("Fabric preview failed", {
-        code: String(error.code || "unknown"),
-        status: error.response?.status || null,
-      });
-      throw new HttpsErrorV2("unavailable", "Fabric preview is temporarily unavailable. Please try again.");
-    }
-  },
-);
-
 exports.processCatalogueViewOriginal = createCatalogueStorageTrigger({
   functions,
   admin,

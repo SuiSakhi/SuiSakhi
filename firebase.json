@@ -19,25 +19,31 @@
     },
     {
       "source": "firebase/photo_functions",
-      "codebase": "uat-order-photos",
-      "ignore": ["node_modules", ".git", "test", "*.log"]
+      "codebase": "staging-order-photos",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "test",
+        "*.log"
+      ]
     }
   ],
   "flutter": {
     "platforms": {
       "android": {
         "default": {
-          "projectId": "suisakhi-uat",
-          "appId": "1:676114589398:android:46a742c6184da1fd044b77",
+          "projectId": "suisakhi-uat-staging",
+          "appId": "1:357381953456:android:ded1a7e7475f92c0f2e875",
           "fileOutput": "android/app/google-services.json"
         }
       },
       "dart": {
         "lib/firebase_options.dart": {
-          "projectId": "suisakhi-uat",
+          "projectId": "suisakhi-uat-staging",
           "configurations": {
-            "android": "1:676114589398:android:46a742c6184da1fd044b77",
-            "web": "1:676114589398:web:5e7d83994a8183dc044b77"
+            "ios": "1:357381953456:ios:7ae61609eae89d71f2e875",
+            "android": "1:357381953456:android:ded1a7e7475f92c0f2e875",
+            "web": "1:357381953456:web:f177bc18fc0696b2f2e875"
           }
         }
       }

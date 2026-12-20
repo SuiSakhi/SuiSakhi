@@ -5,6 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 /// Uses the Firebase project actually connected to this installation.
 String buildVersionLabel(String projectId, String version, String buildNumber) {
   final environment = switch (projectId) {
+    'suisakhi-uat-staging' => 'UAT-Staging Build',
     'suisakhi-uat' => 'UAT Build',
     'suisakhitest' || 'suisakhi-dev' => 'DEV Build',
     _ => '',

@@ -47,27 +47,27 @@ class DefaultFirebaseOptions {
   }
 
   static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'AIzaSyAP1COTbhEQ9f7zD95M7fjPbx4qUVXEECM',
-    appId: '1:676114589398:ios:9bc7ce15677e5cc3044b77',
-    messagingSenderId: '676114589398',
-    projectId: 'suisakhi-uat',
-    storageBucket: 'suisakhi-uat.firebasestorage.app',
-    iosBundleId: 'com.suisakhi.app',
+    apiKey: 'AIzaSyDEyzMWTO0p50eEkQkfTTrJSh3P4z0dujw',
+    appId: '1:357381953456:ios:7ae61609eae89d71f2e875',
+    messagingSenderId: '357381953456',
+    projectId: 'suisakhi-uat-staging',
+    storageBucket: 'suisakhi-uat-staging.firebasestorage.app',
+    iosBundleId: 'com.suisakhi.app.uat.staging',
   );
 
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyA6Y90rLU0n9ajWCerMbRmxdjldbWTTE9M',
-    appId: '1:676114589398:android:46a742c6184da1fd044b77',
-    messagingSenderId: '676114589398',
-    projectId: 'suisakhi-uat',
-    storageBucket: 'suisakhi-uat.firebasestorage.app',
+    apiKey: 'AIzaSyB2JByWNbIQeY_Ez7w8MdUWmPTIutK1e-U',
+    appId: '1:357381953456:android:ded1a7e7475f92c0f2e875',
+    messagingSenderId: '357381953456',
+    projectId: 'suisakhi-uat-staging',
+    storageBucket: 'suisakhi-uat-staging.firebasestorage.app',
   );
   static const FirebaseOptions web = FirebaseOptions(
-    apiKey: 'AIzaSyAoFACTnbCl8hww0kdUa1xdAkAnsAXkGLQ',
-    appId: '1:676114589398:web:5e7d83994a8183dc044b77',
-    messagingSenderId: '676114589398',
-    projectId: 'suisakhi-uat',
-    authDomain: 'suisakhi-uat.firebaseapp.com',
-    storageBucket: 'suisakhi-uat.firebasestorage.app',
+    apiKey: 'AIzaSyAIZ7elPeUZ5zK1nJeUT8yJmHwSk_6ew7g',
+    appId: '1:357381953456:web:f177bc18fc0696b2f2e875',
+    messagingSenderId: '357381953456',
+    projectId: 'suisakhi-uat-staging',
+    storageBucket: 'suisakhi-uat-staging.firebasestorage.app',
+    authDomain: 'suisakhi-uat-staging.firebaseapp.com',
   );
 }
