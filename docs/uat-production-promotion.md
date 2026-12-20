@@ -84,3 +84,19 @@ checks remain enforced in the function. An unauthenticated HTTP request returned
 401 after the change. Verify both photo buttons on an assigned Tailor account
 and denial for an unrelated account on a device. No production deployment is
 configured.
+
+## Tailoring review and release checkpoint
+
+The customer, Tailor and Admin tailoring flows were reported passed in UAT.
+The customer order tabs now show complete labels in a responsive layout.
+
+The demo Firestore regression covers a shared Measurement/Delivery account,
+pickup prerequisites and duplicate prevention, outbound delivery acceptance,
+customer-only PIN access, incorrect PIN rejection and delivery completion.
+Helpdesk coverage includes access controls and customer request lifecycle.
+The Flutter, Functions and photo unit suites passed. One photo-upload
+integration test was skipped. The Storage emulator stalled during startup,
+so the complete Storage rules suite remains unverified in this run.
+
+Delivery Partner and Helpdesk signed-in device flows still require operational
+verification. A source checkpoint does not establish a production deployment.

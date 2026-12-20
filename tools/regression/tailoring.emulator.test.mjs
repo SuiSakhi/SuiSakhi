@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {after, before, test} from 'node:test';
 import {createRequire} from 'node:module';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 
 const functionsRequire = createRequire(new URL('../../firebase/functions/index.js', import.meta.url));
 const admin = functionsRequire('firebase-admin');
@@ -49,6 +49,7 @@ async function cleanup() {
   for (const id of createdOrderIds) {
     const events = await db.collection('orders').doc(id).collection('events').get();
     await Promise.all(events.docs.map((doc) => doc.ref.delete()));
+    await db.collection('orders').doc(id).collection('private').doc('delivery_pin').delete();
     await db.collection('orders').doc(id).delete();
     await db.collection('order_assignment_state').doc(id).delete();
     await db.collection('tailor_capacity_reservations').doc(id).delete();
@@ -212,6 +213,16 @@ test('Measurement Partner workspace returns one active shared pickup even when a
   assert.equal(activeAssignments[0].inboundPickupPartnerType, 'deliveryPartner');
   assert.equal(result.assignments.some((item) => item.orderId === cancelledId), false);
 
+  await db.collection('orders').doc(activeId).update({measurementStatus: 'offered'});
+  await assert.rejects(
+    () => tailoring.advanceProductionDeliveryOrder.run({
+      orderId: activeId, accountId, profileId: deliveryProfileId, action: 'collectInbound',
+    }, auth(`${testRunId}-partner-uid`)),
+    (error) => error.code === 'failed-precondition',
+  );
+  assert.equal((await readEvents(activeId)).size, 0);
+  await db.collection('orders').doc(activeId).update({measurementStatus: 'appointment_scheduled'});
+
   // The Measurement screen passes the canonical assigned profile while the
   // authenticated phone owns both approved profiles; this records one handoff.
   await tailoring.advanceProductionDeliveryOrder.run({
@@ -231,6 +242,61 @@ test('Measurement Partner workspace returns one active shared pickup even when a
     (error) => error.code === 'permission-denied',
   );
   assert.equal((await readEvents(activeId)).size, 1);
+});
+
+
+test('assigned Delivery Partner accepts and completes with the customer PIN only once', async () => {
+  const accountId = `${testRunId}-delivery`;
+  const profileId = 'delivery-profile';
+  const partnerUid = `${testRunId}-delivery-uid`;
+  const id = orderId('outbound-delivery');
+  createdAccountIds.add(accountId);
+  const account = db.collection('accounts').doc(accountId);
+  await account.set({mobileE164: '+15550000999'});
+  await account.collection('profiles').doc(profileId).set({
+    role: 'partner', partnerType: 'deliveryPartner', status: 'active',
+    operationalStatus: 'active', activationStatus: 'active',
+    approvalStatus: 'approved', kycStatus: 'verified',
+    partnerData: {extensions: {deliveryPartner: {
+      serviceLocation: {serviceAreaPincodes: ['411057']},
+      capabilities: {declaredCapabilityCodes: ['deliveryPartner.customerDelivery']},
+    }}},
+  });
+  await seedOrder(id, {
+    status: 'readyForPickup', paymentStatus: 'fullyPaid', deliveryPincode: '411057',
+    outboundHandoverStatus: 'assigned', outboundHandoverPartnerType: 'deliveryPartner',
+    outboundHandoverPartnerAccountId: accountId, outboundHandoverPartnerProfileId: profileId,
+    deliveryPinGeneratedAt: admin.firestore.Timestamp.now(),
+  });
+  const pinRef = db.collection('orders').doc(id).collection('private').doc('delivery_pin');
+  await pinRef.set({
+    customerId: 'customer-owner', assignedPartnerAccountId: accountId,
+    assignedPartnerProfileId: profileId, pin: '1234',
+    pinHash: createHash('sha256').update('1234').digest('hex'),
+  });
+  const args = {orderId: id, accountId, profileId};
+  await assert.rejects(() => tailoring.getCustomerOrderDeliveryPin.run(
+    {orderId: id}, auth('another-customer')), (error) => error.code === 'permission-denied');
+  assert.equal((await tailoring.getCustomerOrderDeliveryPin.run(
+    {orderId: id}, auth('customer-owner'))).pin, '1234');
+  await assert.rejects(() => tailoring.advanceProductionDeliveryOrder.run(
+    {...args, action: 'accept'}, auth('outsider', '+15550000000')),
+    (error) => error.code === 'permission-denied');
+  assert.equal((await tailoring.advanceProductionDeliveryOrder.run(
+    {...args, action: 'accept'}, auth(partnerUid))).status, 'outForDelivery');
+  await assert.rejects(() => tailoring.advanceProductionDeliveryOrder.run(
+    {...args, action: 'delivered', deliveryPin: '0000'}, auth(partnerUid)),
+    (error) => error.code === 'failed-precondition');
+  assert.equal((await db.collection('orders').doc(id).get()).get('status'), 'outForDelivery');
+  assert.equal((await tailoring.advanceProductionDeliveryOrder.run(
+    {...args, action: 'delivered', deliveryPin: '1234'}, auth(partnerUid))).status, 'delivered');
+  assert.equal((await pinRef.get()).exists, false);
+  await assert.rejects(() => tailoring.getCustomerOrderDeliveryPin.run(
+    {orderId: id}, auth('customer-owner')), (error) => error.code === 'failed-precondition');
+  await assert.rejects(() => tailoring.advanceProductionDeliveryOrder.run(
+    {...args, action: 'delivered', deliveryPin: '1234'}, auth(partnerUid)),
+    (error) => error.code === 'permission-denied');
+  assert.equal((await readEvents(id)).size, 2);
 });
 
 
