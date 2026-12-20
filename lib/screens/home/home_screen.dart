@@ -13,6 +13,7 @@ import '../../services/customer_orders_overview_service.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../widgets/home/customer_home_groups_section.dart';
 import '../../widgets/home/home_reference_artwork.dart';
+import '../../widgets/orders/customer_delivery_pin_dialog.dart';
 
 class _GarmentCarePaymentNotice {
   const _GarmentCarePaymentNotice({
@@ -160,7 +161,11 @@ void _showHomeNotificationsSheet(
                         color: AppColors.primary,
                       ),
                       title: Text(alert.title),
-                      subtitle: Text(alert.message),
+                      subtitle: Text(
+                        alert.requiresHandoverPin
+                            ? 'Order ${customerDeliveryOrderReference(alert.order)} · ${customerDeliveryOrderDescription(alert.order)}\n${alert.message}'
+                            : alert.message,
+                      ),
                       trailing: const Icon(Icons.chevron_right_rounded),
                       onTap: () {
                         Navigator.pop(ctx);

@@ -8,6 +8,7 @@ import '../../models/dress.dart';
 import '../../models/prd_catalog.dart';
 import '../../services/customer_orders_overview_service.dart';
 import '../../services/garment_care_service.dart';
+import '../../widgets/orders/customer_delivery_pin_dialog.dart';
 
 class CustomerOrdersHubScreen extends StatefulWidget {
   const CustomerOrdersHubScreen({super.key, this.initialTab});
@@ -1132,7 +1133,7 @@ class _AlertOrderCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '${_orderNumber(alert.order)} · ${alert.message}',
+                '${_orderNumber(alert.order)} · ${alert.requiresHandoverPin ? "${customerDeliveryOrderDescription(alert.order)} · " : ""}${alert.message}',
                 style: const TextStyle(
                   color: Color(0xFF6D748C),
                   fontSize: 11,
@@ -1141,9 +1142,11 @@ class _AlertOrderCard extends StatelessWidget {
               ),
               const SizedBox(height: 7),
               TextButton(
-                onPressed: () => context.push(
-                  '/orders?module=coreTailoring&orderId=${Uri.encodeComponent(alert.order.id)}',
-                ),
+                onPressed: () => alert.requiresHandoverPin
+                    ? showCustomerDeliveryPinDialog(context, alert.order)
+                    : context.push(
+                        '/orders?module=coreTailoring&orderId=${Uri.encodeComponent(alert.order.id)}',
+                      ),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,

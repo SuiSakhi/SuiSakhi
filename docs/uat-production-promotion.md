@@ -50,3 +50,13 @@ respective current stages. Check that earlier pickup milestones remain in the
 order history without increasing current-stage counts. Confirm the admin list
 and open history refresh after a partner updates the order. The current list
 loads up to 500 recent orders.
+
+
+## Customer tailoring delivery PIN
+
+Verify the customer’s notification shows the order number, garment description
+and PIN after a delivery Partner is assigned and payment is complete. Check the
+same details in the order’s PIN dialog. Verify another customer cannot retrieve
+the PIN, and that it becomes unavailable after delivery or reassignment.
+The in-app alert uses the existing customer-authorized callable. SMS and
+WhatsApp delivery are outside this change and require provider configuration.

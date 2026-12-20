@@ -6,6 +6,7 @@ import '../../core/constants/app_colors.dart';
 import '../../models/dress.dart';
 import '../../services/customer_orders_overview_service.dart';
 import '../../widgets/home/home_reference_artwork.dart';
+import '../../widgets/orders/customer_delivery_pin_dialog.dart';
 
 class TailoringDashboardScreen extends StatefulWidget {
   const TailoringDashboardScreen({super.key});
@@ -769,7 +770,12 @@ class _RecentAlertsCard extends StatelessWidget {
                     (alert) => Padding(
                       padding: const EdgeInsets.only(top: 6),
                       child: InkWell(
-                        onTap: () => onOpenOrder(alert.order),
+                        onTap: () => alert.requiresHandoverPin
+                            ? showCustomerDeliveryPinDialog(
+                                context,
+                                alert.order,
+                              )
+                            : onOpenOrder(alert.order),
                         borderRadius: BorderRadius.circular(8),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 3),

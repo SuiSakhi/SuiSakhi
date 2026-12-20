@@ -16,6 +16,7 @@ import '../../core/app_state.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../profile/customer_help_support_screen.dart';
 import '../../widgets/orders/order_tracking_tag.dart';
+import '../../widgets/orders/customer_delivery_pin_dialog.dart';
 import '../../widgets/orders/garment_record_qr_dialog.dart';
 import '../../widgets/orders/pickup_photo_attachment_button.dart';
 import '../../widgets/orders/order_design_references.dart';
@@ -309,7 +310,10 @@ class _OrdersScreenState extends State<OrdersScreen> {
           .toList();
       if (missingReferences.isNotEmpty) {
         try {
-          await WorkspaceCallable.call('ensureCustomerOrderTrackingId', <String, dynamic>{'orderIds': missingReferences});
+          await WorkspaceCallable.call(
+            'ensureCustomerOrderTrackingId',
+            <String, dynamic>{'orderIds': missingReferences},
+          );
           snap = await orderQuery.get();
         } catch (_) {
           // Continue to show the Firestore ID if reference migration is
@@ -351,7 +355,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
     if (shouldDecline != true || !mounted) return;
     try {
-      await WorkspaceCallable.call('declineAcceptedTailorOrder', {'orderId': order.id});
+      await WorkspaceCallable.call('declineAcceptedTailorOrder', {
+        'orderId': order.id,
+      });
       if (!mounted) return;
       await _refreshOrdersAndDrafts();
       if (!mounted) return;
@@ -1671,61 +1677,6 @@ class _OrderCard extends StatelessWidget {
     };
   }
 
-  Future<void> _showDeliveryPin(BuildContext context) async {
-    try {
-      final pin = await OrderLifecycleService.getCustomerDeliveryPin(order.id);
-      if (!context.mounted || pin.isEmpty) return;
-      await showDialog<void>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('Delivery PIN'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                pin,
-                style: Theme.of(dialogContext).textTheme.headlineLarge
-                    ?.copyWith(
-                      color: AppColors.primary,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 8,
-                    ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Share this PIN with the assigned Partner when your order is delivered.',
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      );
-    } on FirebaseFunctionsException catch (error) {
-      if (context.mounted) {
-        final message = error.code == 'not-found'
-            ? 'The delivery PIN service is not deployed to this Firebase project yet. Deploy the latest Functions and retry.'
-            : error.message ?? 'Could not load delivery PIN.';
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
-      }
-    } catch (_) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Could not load delivery PIN. Please retry.'),
-          ),
-        );
-      }
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final estimateMeters = order.fabricPurchaseEstimate?['estimatedMeters'];
@@ -2203,7 +2154,7 @@ class _OrderCard extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () => _showDeliveryPin(context),
+                onPressed: () => showCustomerDeliveryPinDialog(context, order),
                 icon: const Icon(Icons.pin_outlined),
                 label: const Text('Show delivery PIN'),
               ),
@@ -3097,7 +3048,10 @@ class _OrderCard extends StatelessWidget {
     required bool approve,
   }) async {
     try {
-      await WorkspaceCallable.call('respondQuickCareExtraCharge', <String, dynamic>{'orderId': order.id, 'approve': approve});
+      await WorkspaceCallable.call(
+        'respondQuickCareExtraCharge',
+        <String, dynamic>{'orderId': order.id, 'approve': approve},
+      );
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -3127,7 +3081,10 @@ class _OrderCard extends StatelessWidget {
 
   Future<void> _submitQuickCareRating(BuildContext context, int rating) async {
     try {
-      await WorkspaceCallable.call('submitQuickCareRating', <String, dynamic>{'orderId': order.id, 'rating': rating});
+      await WorkspaceCallable.call('submitQuickCareRating', <String, dynamic>{
+        'orderId': order.id,
+        'rating': rating,
+      });
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
