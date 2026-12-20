@@ -60,3 +60,12 @@ same details in the order’s PIN dialog. Verify another customer cannot retriev
 the PIN, and that it becomes unavailable after delivery or reassignment.
 The in-app alert uses the existing customer-authorized callable. SMS and
 WhatsApp delivery are outside this change and require provider configuration.
+
+## Tailoring invoice preview
+
+Verify the customer order preview shows the SuiSakhi heading, supplier details
+and the CA-provided in-state tailoring rate of 5% (2.5% CGST and 2.5% SGST).
+The preview displays order totals and explicitly identifies itself as unissued.
+Before issuing statutory invoices, confirm the seller, taxable price basis,
+place of supply, invoice numbering, and issuance workflow with the CA. Verify
+tax treatment for other services and interstate orders independently.
