@@ -393,3 +393,14 @@ test('handwritten measurement notes are private and only the assigned partner ca
     .put(Buffer.from('text'), {contentType: 'text/plain'}));
   await assertFails(storage.ref(path).put(Buffer.from('replacement'), {contentType: 'image/jpeg'}));
 });
+
+test('authorized operations staff can watch recent order updates', async () => {
+  await testEnv.withSecurityRulesDisabled(async context => {
+    await context.firestore().doc(`orders/${orderId}`).update({updatedAt: new Date()});
+  });
+  const latest = db => db.collection('orders').orderBy('updatedAt', 'desc').limit(1).get();
+  const result = await assertSucceeds(latest(user('admin-uid').firestore()));
+  if (result.empty) throw new Error('Expected the latest updated order.');
+  await assertSucceeds(latest(user('support-uid').firestore()));
+  await assertFails(latest(user('other-uid', '+15550000104').firestore()));
+});

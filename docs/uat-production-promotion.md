@@ -41,3 +41,12 @@ It permits object reads under the UAT bucket's `order_pickup_photos/` and
 `measurement_note_photos/` prefixes for server-side validation. Verify equivalent
 least-privilege access against the confirmed production bucket and identity
 before promotion. Publish the matching Storage rules with the application.
+
+
+## Admin order tracking
+
+Verify an order waiting for routing and an order in stitching appear in their
+respective current stages. Check that earlier pickup milestones remain in the
+order history without increasing current-stage counts. Confirm the admin list
+and open history refresh after a partner updates the order. The current list
+loads up to 500 recent orders.

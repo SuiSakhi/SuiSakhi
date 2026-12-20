@@ -9,6 +9,8 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/order_sorting.dart';
 import '../../services/order_lifecycle_service.dart';
+import '../../services/admin_order_updates.dart';
+import 'helpdesk_order_explorer_screen.dart' show showHelpdeskOrderDetails;
 import '../../widgets/orders/order_tracking_tag.dart';
 import '../../widgets/orders/pickup_photo_attachment_button.dart';
 
@@ -29,6 +31,9 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
   String _statusFilter = 'All';
   String _orderIdFilter = '';
   String? _error;
+  late final AdminOrderUpdates _updates;
+  bool _requestInFlight = false;
+  bool _refreshQueued = false;
 
   static const _filters = [
     'All',
@@ -43,17 +48,32 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
     super.initState();
     _orderIdFilter = widget.initialOrderId?.trim() ?? '';
     _loadOrders();
+    _updates = AdminOrderUpdates(() => _loadOrders(background: true))..start();
   }
 
-  Future<void> _loadOrders() async {
-    if (mounted) {
+  @override
+  void dispose() {
+    _updates.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadOrders({bool background = false}) async {
+    if (_requestInFlight) {
+      _refreshQueued = true;
+      return;
+    }
+    _requestInFlight = true;
+    if (mounted && !background) {
       setState(() {
         _loading = true;
         _error = null;
       });
     }
     try {
-      final result = await WorkspaceCallable.call('getAdminOrderRoutingQueue', <String, dynamic>{'limit': 500});
+      final result = await WorkspaceCallable.call(
+        'getAdminOrderRoutingQueue',
+        <String, dynamic>{'limit': 500},
+      );
       final payload = Map<String, dynamic>.from(result.data as Map);
       final rows = (payload['orders'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -66,7 +86,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
         _loading = false;
       });
     } on FirebaseFunctionsException catch (error) {
-      if (!mounted) return;
+      if (!mounted || background) return;
       setState(() {
         _loading = false;
         _error = error.code == 'permission-denied'
@@ -74,11 +94,17 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
             : 'Could not load order routing. ${error.message ?? 'Please retry.'}';
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || background) return;
       setState(() {
         _loading = false;
         _error = 'Could not load order routing. Please retry.';
       });
+    } finally {
+      _requestInFlight = false;
+      if (mounted && _refreshQueued) {
+        _refreshQueued = false;
+        _loadOrders(background: true);
+      }
     }
   }
 
@@ -123,7 +149,10 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
   Future<void> _manageOrder(Map<String, dynamic> order) async {
     final orderId = (order['orderId'] ?? '').toString();
     try {
-      final result = await WorkspaceCallable.call('getAdminOrderRoutingCandidates', <String, dynamic>{'orderId': orderId});
+      final result = await WorkspaceCallable.call(
+        'getAdminOrderRoutingCandidates',
+        <String, dynamic>{'orderId': orderId},
+      );
       final payload = Map<String, dynamic>.from(result.data as Map);
       final candidates = _mapList(payload['candidates']);
       final overrideCandidates = _mapList(payload['overrideCandidates']);
@@ -164,16 +193,16 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
     List<Map<String, dynamic>> ordered,
   ) async {
     await WorkspaceCallable.call('updateTailorRoutingPriority', {
-          'orderId': orderId,
-          'orderedTailors': ordered
-              .map(
-                (item) => {
-                  'accountId': item['accountId'],
-                  'profileId': item['profileId'],
-                },
-              )
-              .toList(),
-        });
+      'orderId': orderId,
+      'orderedTailors': ordered
+          .map(
+            (item) => {
+              'accountId': item['accountId'],
+              'profileId': item['profileId'],
+            },
+          )
+          .toList(),
+    });
     _showMessage('PIN priority order saved.');
   }
 
@@ -184,13 +213,12 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
     String? reason,
   }) async {
     await WorkspaceCallable.call('sendAdminTailorOrderOffer', {
-          'orderId': orderId,
-          'accountId': candidate['accountId'],
-          'profileId': candidate['profileId'],
-          'manualOverride': manualOverride,
-          if (reason != null && reason.trim().isNotEmpty)
-            'reason': reason.trim(),
-        });
+      'orderId': orderId,
+      'accountId': candidate['accountId'],
+      'profileId': candidate['profileId'],
+      'manualOverride': manualOverride,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    });
     _showMessage(
       'Offer sent to ${(candidate['displayName'] ?? 'Tailor').toString()}.',
     );
@@ -199,7 +227,10 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
   Future<void> _assignInboundPickup(Map<String, dynamic> order) async {
     final orderId = (order['orderId'] ?? '').toString();
     try {
-      final result = await WorkspaceCallable.call('getAdminInboundPickupCandidates', <String, dynamic>{'orderId': orderId});
+      final result = await WorkspaceCallable.call(
+        'getAdminInboundPickupCandidates',
+        <String, dynamic>{'orderId': orderId},
+      );
       final payload = Map<String, dynamic>.from(result.data as Map);
       final candidates = _mapList(payload['candidates']);
       if (!mounted) return;
@@ -1929,6 +1960,15 @@ Future<void> _showOrderDetailsSheet(
                       ),
                     ),
                   ),
+                TextButton.icon(
+                  onPressed: () => showHelpdeskOrderDetails(
+                    sheetContext,
+                    orderId: id,
+                    orderType: 'tailoring',
+                  ),
+                  icon: const Icon(Icons.history_rounded),
+                  label: const Text('View live order history'),
+                ),
                 _profileSectionTitle('Garment and design'),
                 _profileInfo(
                   'Dress type',

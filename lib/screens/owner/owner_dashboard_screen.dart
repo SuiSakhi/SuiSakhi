@@ -10,6 +10,7 @@ import '../../core/app_state.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/order_sorting.dart';
+import '../../services/admin_order_updates.dart';
 import '../../models/user_profile.dart';
 
 const bool _loginTimingEnabled =
@@ -32,6 +33,9 @@ class OwnerDashboardScreen extends StatefulWidget {
 
 class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
   final ScrollController _activeOrdersScrollController = ScrollController();
+  late final AdminOrderUpdates _updates;
+  bool _ordersRequestInFlight = false;
+  bool _ordersRefreshQueued = false;
   int _totalOrders = 0;
   int _activeOrderCount = 0;
   int _newOrderCount = 0;
@@ -69,6 +73,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     final timer = Stopwatch()..start();
     _logOwnerDashboardTiming('owner_dashboard.init', timer);
     _loadOrders();
+    _updates = AdminOrderUpdates(() => _loadOrders(background: true))..start();
     _loadPartnerAvailability();
     _loadTailors();
     _loadHelpdeskOverview();
@@ -76,6 +81,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
   @override
   void dispose() {
+    _updates.dispose();
     _activeOrdersScrollController.dispose();
     super.dispose();
   }
@@ -90,7 +96,10 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       });
     }
     try {
-      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'limit': 1, 'includeAdminOverview': true});
+      final response = await WorkspaceCallable.call(
+        'listHelpdeskOrders',
+        <String, dynamic>{'limit': 1, 'includeAdminOverview': true},
+      );
       _logOwnerDashboardTiming(
         'owner_dashboard.helpdesk_overview.function_done',
         timer,
@@ -207,17 +216,25 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
     }
   }
 
-  Future<void> _loadOrders() async {
+  Future<void> _loadOrders({bool background = false}) async {
+    if (_ordersRequestInFlight) {
+      _ordersRefreshQueued = true;
+      return;
+    }
+    _ordersRequestInFlight = true;
     final timer = Stopwatch()..start();
     _logOwnerDashboardTiming('owner_dashboard.orders.start', timer);
-    if (mounted) {
+    if (mounted && !background) {
       setState(() {
         _loadingOperationsOrders = true;
         _operationsOrdersError = null;
       });
     }
     try {
-      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'limit': 500});
+      final response = await WorkspaceCallable.call(
+        'listHelpdeskOrders',
+        <String, dynamic>{'limit': 500},
+      );
       _logOwnerDashboardTiming('owner_dashboard.orders.function_done', timer);
       final payload = Map<String, dynamic>.from(response.data as Map);
       final rows = (payload['orders'] as List<dynamic>? ?? const [])
@@ -255,7 +272,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
         'owner_dashboard.orders.failed code=${error.code}',
         timer,
       );
-      if (!mounted) return;
+      if (!mounted || background) return;
       setState(() {
         _loadingOperationsOrders = false;
         _operationsOrdersError = error.code == 'permission-denied'
@@ -267,18 +284,27 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
         'owner_dashboard.orders.failed type=${error.runtimeType}',
         timer,
       );
-      if (!mounted) return;
+      if (!mounted || background) return;
       setState(() {
         _loadingOperationsOrders = false;
         _operationsOrdersError =
             'All-service order totals could not be loaded. Please retry.';
       });
+    } finally {
+      _ordersRequestInFlight = false;
+      if (mounted && _ordersRefreshQueued) {
+        _ordersRefreshQueued = false;
+        _loadOrders(background: true);
+      }
     }
   }
 
   Future<void> _loadPartnerAvailability() async {
     try {
-      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'action': 'getAdminPartnerManagement'});
+      final response = await WorkspaceCallable.call(
+        'listHelpdeskOrders',
+        <String, dynamic>{'action': 'getAdminPartnerManagement'},
+      );
       final payload = Map<String, dynamic>.from(response.data as Map);
       final partners = (payload['partners'] as List<dynamic>? ?? const [])
           .whereType<Map>()

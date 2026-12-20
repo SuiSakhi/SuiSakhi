@@ -1,12 +1,16 @@
 import '../../services/workspace_callable.dart';
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/order_sorting.dart';
+import '../../core/tailoring_order_stage.dart';
+import '../../services/admin_order_updates.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../widgets/orders/order_instruction_media_links.dart';
 import '../../widgets/orders/care_voice_note_link.dart';
@@ -44,6 +48,11 @@ class _HelpdeskOrderExplorerScreenState
   List<Map<String, dynamic>> _orders = const [];
   bool _loading = true;
   String? _error;
+  late final AdminOrderUpdates _updates;
+  bool _requestInFlight = false;
+  bool _refreshQueued = false;
+  DateTime? _lastUpdated;
+  bool _refreshFailed = false;
   late String _selectedOrderType;
   late String _selectedStatusCategory;
   String _selectedTailoringStage = 'all';
@@ -87,19 +96,28 @@ class _HelpdeskOrderExplorerScreenState
         ? widget.initialStatusCategory
         : 'all';
     _loadOrders();
+    _updates = AdminOrderUpdates(() => _loadOrders(background: true))..start();
   }
 
   @override
   void dispose() {
+    _updates.dispose();
     _search.dispose();
     super.dispose();
   }
 
-  Future<void> _loadOrders() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  Future<void> _loadOrders({bool background = false}) async {
+    if (_requestInFlight) {
+      _refreshQueued = true;
+      return;
+    }
+    _requestInFlight = true;
+    if (!background) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final result = await WorkspaceCallable.call(
         'listHelpdeskOrders',
@@ -116,9 +134,15 @@ class _HelpdeskOrderExplorerScreenState
       setState(() {
         _orders = orders;
         _loading = false;
+        _lastUpdated = DateTime.now();
+        _refreshFailed = false;
       });
     } on FirebaseFunctionsException catch (error) {
       if (!mounted) return;
+      if (background) {
+        setState(() => _refreshFailed = true);
+        return;
+      }
       setState(() {
         _loading = false;
         _error = error.code == 'permission-denied'
@@ -127,10 +151,20 @@ class _HelpdeskOrderExplorerScreenState
       });
     } catch (_) {
       if (!mounted) return;
+      if (background) {
+        setState(() => _refreshFailed = true);
+        return;
+      }
       setState(() {
         _loading = false;
         _error = 'Could not load orders. Please retry.';
       });
+    } finally {
+      _requestInFlight = false;
+      if (mounted && _refreshQueued) {
+        _refreshQueued = false;
+        _loadOrders(background: true);
+      }
     }
   }
 
@@ -214,52 +248,8 @@ class _HelpdeskOrderExplorerScreenState
     return _progressForOrder(order).step == stageIndex;
   }
 
-  bool _matchesTailoringStage(Map<String, dynamic> order, String stage) {
-    if (order['orderType'] != 'tailoring') return false;
-    final status = (order['orderStatus'] ?? '').toString();
-    final assignment = (order['assignmentStatus'] ?? '').toString();
-    final payment = (order['paymentStatus'] ?? '').toString();
-    final inbound = (order['inboundPickupStatus'] ?? '').toString();
-    final outbound = (order['outboundHandoverStatus'] ?? '').toString();
-    return switch (stage) {
-      'offered' =>
-        assignment == 'offered' ||
-            assignment == 'searching' ||
-            assignment == 'queued_for_dispatch',
-      'accepted' => assignment == 'awaiting_customer_decision',
-      'measurement' =>
-        assignment == 'finalized' &&
-            payment == 'advancePaid' &&
-            !{
-              'completed',
-              'partner_completed',
-            }.contains(order['measurementStatus']),
-      'pickup' =>
-        assignment == 'finalized' &&
-            {'awaiting_assignment', 'assigned'}.contains(inbound),
-      'collected' => {
-        'collectedFromCustomer',
-        'receivedAtTailor',
-      }.contains(inbound),
-      'stitching' => status == 'inStitching',
-      'quality' => status == 'qcPending',
-      'qcPassed' => status == 'qcPassed',
-      'payment' =>
-        (assignment == 'awaiting_customer_decision' &&
-                payment == 'pending_payment') ||
-            (status == 'readyForPickup' && payment != 'fullyPaid'),
-      'ready' =>
-        status == 'readyForPickup' &&
-            payment == 'fullyPaid' &&
-            !{'assigned', 'in_transit', 'delivered'}.contains(outbound),
-      'withPartner' => {'assigned', 'in_transit'}.contains(outbound),
-      'delivered' =>
-        order['assignmentVersion'] == 'v1'
-            ? outbound == 'delivered' || order['deliveredAt'] != null
-            : status == 'delivered',
-      _ => true,
-    };
-  }
+  bool _matchesTailoringStage(Map<String, dynamic> order, String stage) =>
+      order['orderType'] == 'tailoring' && tailoringOrderStage(order) == stage;
 
   List<PartnerWorkflowStage> _tailoringStages() {
     final tailoring = _searchedOrders
@@ -277,8 +267,15 @@ class _HelpdeskOrderExplorerScreenState
         color: const Color(0xFFB0005A),
       ),
       PartnerWorkflowStage(
+        key: 'routing',
+        label: 'Waiting for routing',
+        count: count('routing'),
+        icon: Icons.schedule_rounded,
+        color: const Color(0xFFF5A623),
+      ),
+      PartnerWorkflowStage(
         key: 'offered',
-        label: 'Offered / pending',
+        label: 'Offered to Tailor',
         count: count('offered'),
         icon: Icons.mark_email_unread_outlined,
         color: const Color(0xFFFF9800),
@@ -306,8 +303,15 @@ class _HelpdeskOrderExplorerScreenState
       ),
       PartnerWorkflowStage(
         key: 'collected',
-        label: 'Collected / at Tailor',
+        label: 'Collected from customer',
         count: count('collected'),
+        icon: Icons.checkroom_outlined,
+        color: const Color(0xFF3F51B5),
+      ),
+      PartnerWorkflowStage(
+        key: 'atTailor',
+        label: 'At Tailor',
+        count: count('atTailor'),
         icon: Icons.checkroom_outlined,
         color: const Color(0xFF3F51B5),
       ),
@@ -347,11 +351,32 @@ class _HelpdeskOrderExplorerScreenState
         color: const Color(0xFF9C27B0),
       ),
       PartnerWorkflowStage(
+        key: 'deliveryAssigned',
+        label: 'Delivery assigned',
+        count: count('deliveryAssigned'),
+        icon: Icons.assignment_ind_outlined,
+        color: const Color(0xFF00BCD4),
+      ),
+      PartnerWorkflowStage(
         key: 'withPartner',
-        label: 'With delivery Partner',
+        label: 'Delivery in progress',
         count: count('withPartner'),
         icon: Icons.local_shipping_outlined,
         color: const Color(0xFF00BCD4),
+      ),
+      PartnerWorkflowStage(
+        key: 'cancelled',
+        label: 'Cancelled',
+        count: count('cancelled'),
+        icon: Icons.cancel_outlined,
+        color: const Color(0xFF777286),
+      ),
+      PartnerWorkflowStage(
+        key: 'other',
+        label: 'Other status',
+        count: count('other'),
+        icon: Icons.help_outline_rounded,
+        color: const Color(0xFF777286),
       ),
       PartnerWorkflowStage(
         key: 'delivered',
@@ -521,7 +546,14 @@ class _HelpdeskOrderExplorerScreenState
             hasAny({'readyforpickup', 'awaitingdelivery', 'outfordelivery'})) {
           return 'awaiting_delivery';
         }
-        if (hasAny({'inprogress', 'inproduction', 'processing'})) {
+        if (hasAny({
+          'inprogress',
+          'inproduction',
+          'processing',
+          'institching',
+          'qcpending',
+          'qcpassed',
+        })) {
           return 'in_progress';
         }
         return 'accepted';
@@ -655,35 +687,30 @@ class _HelpdeskOrderExplorerScreenState
     final category = _orderStatusCategory(order);
     final type = order['orderType']?.toString() ?? '';
     if (type == 'tailoring') {
-      final outbound = (order['outboundHandoverStatus'] ?? '').toString();
-      final handedOverAt = order['outboundHandoverHandedOverAt'];
-      final handoverRecorded =
-          handedOverAt != null && handedOverAt.toString().trim().isNotEmpty;
-      final currentStep = outbound == 'in_transit'
-          ? handoverRecorded
-                ? 7
-                : 6
-          : 5;
+      final stage = tailoringOrderStage(order);
       return (
         stages: const [
-          'New',
-          'Offered',
-          'Accepted',
-          'Stitching',
-          'Quality',
-          'Ready',
-          'Partner accepted',
-          'Handed over',
-          'Delivered',
+          'Routing',
+          'Offer',
+          'Review',
+          'Measure',
+          'Pickup',
+          'Tailor',
+          'Stitch',
+          'QC',
+          'Return',
+          'Done',
         ],
-        step: switch (category) {
-          'new_waiting' => 0,
+        step: switch (stage) {
           'offered' => 1,
-          'accepted' => 2,
-          'in_progress' => 3,
-          'awaiting_delivery' => currentStep,
-          'completed' => 8,
-          'needs_admin' => 1,
+          'accepted' || 'payment' => 2,
+          'measurement' => 3,
+          'pickup' => 4,
+          'collected' || 'atTailor' => 5,
+          'stitching' => 6,
+          'quality' || 'qcPassed' => 7,
+          'ready' || 'deliveryAssigned' || 'withPartner' => 8,
+          'delivered' => 9,
           _ => 0,
         },
       );
@@ -839,6 +866,22 @@ class _HelpdeskOrderExplorerScreenState
               ),
             ),
           ),
+          if (_lastUpdated != null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: Text(
+                  _refreshFailed
+                      ? 'Live refresh failed · Last updated ${TimeOfDay.fromDateTime(_lastUpdated!).format(context)}'
+                      : 'Automatic updates · Last updated ${TimeOfDay.fromDateTime(_lastUpdated!).format(context)}',
+                  style: TextStyle(
+                    color: _refreshFailed
+                        ? Colors.orange.shade800
+                        : Colors.grey.shade700,
+                  ),
+                ),
+              ),
+            ),
           SliverToBoxAdapter(
             child: SizedBox(
               height: 52,
@@ -1008,6 +1051,9 @@ class _HelpdeskOrderExplorerScreenState
               : balanceAmount;
           final statusText = paymentFollowup || tailoringPaymentDue
               ? 'Payment pending${tailoringPaymentDue && paymentDueAmount > 0 ? ' · ₹${paymentDueAmount.toStringAsFixed(0)}' : ''}'
+              : order['orderType'] == 'tailoring'
+              ? tailoringOrderStageLabels[tailoringOrderStage(order)] ??
+                    'Other status'
               : _statusCategoryLabel(order);
           final assignmentStatus = (order['assignmentStatus'] ?? '').toString();
           final routedPartnerName = (order['routedPartnerName'] ?? '')
@@ -1098,10 +1144,15 @@ class _HelpdeskOrderExplorerScreenState
                           ),
                         ),
                       ),
-                    OrderStageProgress(
-                      stages: progress.stages,
-                      currentStep: progress.step,
-                    ),
+                    if (order['orderType'] != 'tailoring' ||
+                        ![
+                          'cancelled',
+                          'other',
+                        ].contains(tailoringOrderStage(order)))
+                      OrderStageProgress(
+                        stages: progress.stages,
+                        currentStep: progress.step,
+                      ),
                   ],
                 ),
               ),
@@ -1197,6 +1248,72 @@ class _HelpdeskOrderDetailsSheetState
   bool _cancelling = false;
   bool _assigning = false;
   bool _reviewingCancellationFee = false;
+  late Map<String, dynamic> _data;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>?
+  _orderSubscription;
+  Timer? _detailDebounce;
+  bool _refreshingDetails = false;
+  bool _detailsQueued = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _data = widget.data;
+    if (widget.orderType == 'tailoring') {
+      _orderSubscription = FirebaseFirestore.instance
+          .collection('orders')
+          .doc(widget.orderId)
+          .snapshots(includeMetadataChanges: true)
+          .listen((snapshot) {
+            if (snapshot.metadata.isFromCache ||
+                snapshot.metadata.hasPendingWrites) {
+              return;
+            }
+            _detailDebounce?.cancel();
+            _detailDebounce = Timer(
+              const Duration(seconds: 2),
+              _refreshDetails,
+            );
+          }, onError: (Object _) {});
+    }
+  }
+
+  Future<void> _refreshDetails() async {
+    if (!mounted) return;
+    if (_refreshingDetails) {
+      _detailsQueued = true;
+      return;
+    }
+    _refreshingDetails = true;
+    try {
+      final result = await WorkspaceCallable.call(
+        'getHelpdeskOrderDetails',
+        <String, dynamic>{
+          'orderId': widget.orderId,
+          'orderType': widget.orderType,
+        },
+      );
+      if (mounted) {
+        setState(() => _data = Map<String, dynamic>.from(result.data as Map));
+      }
+    } catch (_) {
+      // Keep the last successful history visible if a refresh fails.
+    } finally {
+      _refreshingDetails = false;
+      if (mounted && _detailsQueued) {
+        _detailsQueued = false;
+        _refreshDetails();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _detailDebounce?.cancel();
+    final subscription = _orderSubscription;
+    if (subscription != null) unawaited(subscription.cancel());
+    super.dispose();
+  }
 
   Future<void> _assignQuickCarePartner() async {
     setState(() => _assigning = true);
@@ -1673,16 +1790,16 @@ class _HelpdeskOrderDetailsSheetState
 
   @override
   Widget build(BuildContext context) {
-    final canCancel = widget.data['canCancel'] == true;
+    final canCancel = _data['canCancel'] == true;
     final isQuickCare = widget.orderType == 'quick_care';
-    final order = widget.data['order'] is Map
-        ? Map<String, dynamic>.from(widget.data['order'] as Map)
+    final order = _data['order'] is Map
+        ? Map<String, dynamic>.from(_data['order'] as Map)
         : <String, dynamic>{};
-    final customer = widget.data['customer'] is Map
-        ? Map<String, dynamic>.from(widget.data['customer'] as Map)
+    final customer = _data['customer'] is Map
+        ? Map<String, dynamic>.from(_data['customer'] as Map)
         : <String, dynamic>{};
     final unavailableSections =
-        (widget.data['unavailableSections'] as List<dynamic>? ?? const [])
+        (_data['unavailableSections'] as List<dynamic>? ?? const [])
             .map((section) {
               final name = section.toString();
               return name.startsWith('service_job_events:')
@@ -1748,13 +1865,25 @@ class _HelpdeskOrderDetailsSheetState
         builder: (context, scrollController) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              '${_typeLabel(widget.orderType)} order',
-              style: Theme.of(context).textTheme.titleLarge,
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${_typeLabel(widget.orderType)} order',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                if (widget.orderType == 'tailoring')
+                  IconButton(
+                    tooltip: 'Refresh order history',
+                    onPressed: _refreshDetails,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+              ],
             ),
             const SizedBox(height: 2),
             Text(
-              'Reference · ${_formatHelpdeskOrderReference(widget.data['orderNumber'] ?? order['orderTrackingId'] ?? widget.orderId)}',
+              'Reference · ${_formatHelpdeskOrderReference(_data['orderNumber'] ?? order['orderTrackingId'] ?? widget.orderId)}',
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: Theme.of(
@@ -1784,42 +1913,36 @@ class _HelpdeskOrderDetailsSheetState
                   if (widget.orderType == 'tailoring' &&
                       order['assignmentVersion'] == 'v1')
                     _TailoringRoutingOverview(
-                      routing: widget.data['routing'] is Map
-                          ? Map<String, dynamic>.from(
-                              widget.data['routing'] as Map,
-                            )
+                      routing: _data['routing'] is Map
+                          ? Map<String, dynamic>.from(_data['routing'] as Map)
                           : null,
                       order: order,
                     ),
                   if (widget.orderType == 'garment_care')
                     _GarmentCareOperationsTimeline(
                       serviceJobs:
-                          (widget.data['serviceJobs'] as List<dynamic>? ??
-                                  const [])
+                          (_data['serviceJobs'] as List<dynamic>? ?? const [])
                               .whereType<Map>()
                               .map((item) => Map<String, dynamic>.from(item))
                               .toList(growable: false),
                       history:
-                          (widget.data['serviceJobHistory'] as List<dynamic>? ??
+                          (_data['serviceJobHistory'] as List<dynamic>? ??
                                   const [])
                               .whereType<Map>()
                               .map((item) => Map<String, dynamic>.from(item))
                               .toList(growable: false),
                       shipments:
-                          (widget.data['shipments'] as List<dynamic>? ??
-                                  const [])
+                          (_data['shipments'] as List<dynamic>? ?? const [])
                               .whereType<Map>()
                               .map((item) => Map<String, dynamic>.from(item))
                               .toList(growable: false),
                       invoices:
-                          (widget.data['invoices'] as List<dynamic>? ??
-                                  const [])
+                          (_data['invoices'] as List<dynamic>? ?? const [])
                               .whereType<Map>()
                               .map((item) => Map<String, dynamic>.from(item))
                               .toList(growable: false),
                       custodyEvents:
-                          (widget.data['custodyEvents'] as List<dynamic>? ??
-                                  const [])
+                          (_data['custodyEvents'] as List<dynamic>? ?? const [])
                               .whereType<Map>()
                               .map((item) => Map<String, dynamic>.from(item))
                               .toList(growable: false),
@@ -1837,48 +1960,46 @@ class _HelpdeskOrderDetailsSheetState
                               'invoices',
                               'custodyEvents',
                             ])
-                    if (widget.data[key] != null)
+                    if (_data[key] != null)
                       _DetailExpansion(
                         title: _detailLabel(key),
                         fieldName: key,
-                        value: widget.data[key],
+                        value: _data[key],
                         initiallyExpanded: key == 'order',
                       ),
                   if (isQuickCare)
                     _QuickCareHistorySection(
-                      events:
-                          (widget.data['events'] as List<dynamic>? ?? const [])
-                              .whereType<Map>()
-                              .map((event) => Map<String, dynamic>.from(event))
-                              .toList(),
+                      events: (_data['events'] as List<dynamic>? ?? const [])
+                          .whereType<Map>()
+                          .map((event) => Map<String, dynamic>.from(event))
+                          .toList(),
                     ),
-                  if (!isQuickCare && widget.data['events'] is List)
+                  if (!isQuickCare && _data['events'] is List)
                     _CoreOrderHistorySection(
-                      events: (widget.data['events'] as List<dynamic>)
+                      events: (_data['events'] as List<dynamic>)
                           .whereType<Map>()
                           .map((event) => Map<String, dynamic>.from(event))
                           .toList(),
                     ),
                   if (widget.orderType == 'quick_care' &&
-                      ((widget.data['order'] as Map?)?['quickCareEvidence']
+                      ((_data['order'] as Map?)?['quickCareEvidence']
                                   as List<dynamic>?)
                               ?.isNotEmpty ==
                           true)
                     _QuickCareEvidenceSection(
                       evidence:
-                          ((widget.data['order'] as Map)['quickCareEvidence']
+                          ((_data['order'] as Map)['quickCareEvidence']
                                   as List<dynamic>)
                               .whereType<Map>()
                               .map((item) => Map<String, dynamic>.from(item))
                               .toList(),
                     ),
                   if (!canCancel &&
-                      (widget.data['cancelReason']?.toString().isNotEmpty ??
-                          false))
+                      (_data['cancelReason']?.toString().isNotEmpty ?? false))
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       child: Text(
-                        widget.data['cancelReason'].toString(),
+                        _data['cancelReason'].toString(),
                         style: const TextStyle(color: Color(0xFF777286)),
                       ),
                     ),
@@ -1959,9 +2080,9 @@ class _HelpdeskOrderDetailsSheetState
                 ),
               ),
             if (widget.orderType == 'quick_care' &&
-                (widget.data['order'] as Map?)?['quickCareWorkflowStatus'] !=
+                (_data['order'] as Map?)?['quickCareWorkflowStatus'] !=
                     'completed' &&
-                (widget.data['order'] as Map?)?['quickCareWorkflowStatus'] !=
+                (_data['order'] as Map?)?['quickCareWorkflowStatus'] !=
                     'cancelled') ...[
               const SizedBox(height: 8),
               SizedBox(
@@ -3266,6 +3387,10 @@ class _CoreOrderHistorySection extends StatelessWidget {
           'Measurement appointment scheduled',
       'measurement_partner_measurements_submitted': 'Measurements submitted',
       'order_ready_for_stitching': 'Order ready for stitching',
+      'production_measurement_confirmed_by_tailor':
+          'Measurements confirmed by Tailor',
+      'production_measurement_reopened_by_tailor':
+          'Measurements reopened by Tailor',
       'tailor_order_status_updated': 'Order stage updated',
       'outbound_handover_assigned': 'Return delivery assigned',
       'outbound_handover_started': 'Return delivery started',
