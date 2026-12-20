@@ -77,9 +77,10 @@ and pickup material previews. It validates Firebase Auth, App Check, the exact
 linked order photo, and the assigned account or configured staff identity.
 The Android viewer requires build 11 or later.
 
-The function was created in UAT, but its Cloud Run invoker setting requires
-approval. Until the mobile callable is reachable, requests return HTTP 403.
-The proposed setting makes only this service publicly reachable at the
-transport layer. Firebase Auth and App Check remain enforced in the function.
-Verify both photo buttons on an assigned Tailor account and denial for an
-unrelated account after approval. No production deployment is configured.
+The user approved making the UAT photo service reachable at the transport
+layer. Cloud Run invoker IAM checking is disabled only for
+`getTailoringOrderPhotoPreview`. Firebase Auth, App Check and order assignment
+checks remain enforced in the function. An unauthenticated HTTP request returned
+401 after the change. Verify both photo buttons on an assigned Tailor account
+and denial for an unrelated account on a device. No production deployment is
+configured.
