@@ -480,6 +480,7 @@ class OrderLifecycleService {
     required Map<String, double> measurements,
     required String measurementUnit,
     required String note,
+    String? notePhotoPath,
   }) async {
     await _call('submitMeasurementPartnerMeasurements', {
       'orderId': orderId,
@@ -488,6 +489,7 @@ class OrderLifecycleService {
       'measurements': measurements,
       'measurementUnit': measurementUnit,
       'note': note.trim(),
+      'notePhotoPath': ?notePhotoPath,
     });
   }
 

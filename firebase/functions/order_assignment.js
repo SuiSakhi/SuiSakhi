@@ -218,6 +218,7 @@ function measurementHistoryEntry(order, reason) {
     submittedValues,
     submittedUnit: text(order.measurementSubmittedUnit) || "in",
     partnerNote: text(order.measurementPartnerCompletionNote),
+    partnerNotePhotoPath: text(order.measurementPartnerNotePhotoPath),
     partnerAccountId: text(order.measurementPartnerCompletedByAccountId || order.measurementPartnerAccountId),
     partnerProfileId: text(order.measurementPartnerCompletedByProfileId || order.measurementPartnerProfileId),
     partnerCompletedAt: order.measurementPartnerCompletedAt || null,
@@ -257,6 +258,7 @@ function archiveMeasurementPartnerSubmission(transaction, order, orderId, accoun
     measurementSubmittedValues: measurement.submittedValues || {},
     measurementSubmittedUnit: text(measurement.submittedUnit) || "in",
     measurementPartnerCompletionNote: text(measurement.partnerNote),
+    measurementPartnerNotePhotoPath: text(measurement.partnerNotePhotoPath),
     measurementPartnerCompletedAt: completedAt,
     orderStatusAtCompletion: text(order.status),
     createdAt: measurement.recordedAt || completedAt || SERVER_TIMESTAMP,
@@ -1617,6 +1619,7 @@ async function getAdminOrderRoutingQueue(data, context) {
       measurementSubmittedValues: asMap(order.measurementSubmittedValues),
       measurementSubmittedUnit: text(order.measurementSubmittedUnit) || "in",
       measurementPartnerCompletionNote: text(order.measurementPartnerCompletionNote),
+      measurementPartnerNotePhotoPath: text(order.measurementPartnerNotePhotoPath),
       measurementPartnerCompletedAt: dateMillis(order.measurementPartnerCompletedAt),
       measurementConfirmedAt: dateMillis(order.measurementConfirmedAt),
       inboundPickupStatus: text(order.inboundPickupStatus),
@@ -3591,6 +3594,7 @@ async function confirmTailorProductionTask(data, context) {
       updates.measurementSubmittedUnit = admin.firestore.FieldValue.delete();
       updates.measurementRecordId = admin.firestore.FieldValue.delete();
       updates.measurementPartnerCompletionNote = admin.firestore.FieldValue.delete();
+      updates.measurementPartnerNotePhotoPath = admin.firestore.FieldValue.delete();
       updates.measurementPartnerCompletedAt = admin.firestore.FieldValue.delete();
       updates.measurementPartnerCompletedByAccountId = admin.firestore.FieldValue.delete();
       updates.measurementPartnerCompletedByProfileId = admin.firestore.FieldValue.delete();
@@ -3928,6 +3932,7 @@ async function saveTailorMeasurementPlan(data, context) {
       measurementSubmittedValues: admin.firestore.FieldValue.delete(),
       measurementSubmittedUnit: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletionNote: admin.firestore.FieldValue.delete(),
+      measurementPartnerNotePhotoPath: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletedAt: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletedByAccountId: admin.firestore.FieldValue.delete(),
       measurementPartnerCompletedByProfileId: admin.firestore.FieldValue.delete(),
@@ -4074,6 +4079,7 @@ async function getMeasurementPartnerAssignments(data, context) {
       measurementPartnerCompletedAt: measurementCompletedAt && typeof measurementCompletedAt.toDate === "function" ?
         measurementCompletedAt.toDate().toISOString() : null,
       measurementPartnerCompletionNote: text(order.measurementPartnerCompletionNote),
+      measurementPartnerNotePhotoPath: text(order.measurementPartnerNotePhotoPath),
       measurementSubmittedValues: asMap(order.measurementSubmittedValues),
       measurementSubmittedUnit: text(order.measurementSubmittedUnit || "in"),
       measurementTask: order.measurementPartnerProfileId === profileId &&
@@ -4982,11 +4988,29 @@ async function submitMeasurementPartnerMeasurements(data, context) {
   const submitted = asMap(data && data.measurements);
   const measurementUnit = text(data && data.measurementUnit);
   const note = text(data && data.note);
+  const notePhotoPath = text(data && data.notePhotoPath);
   if (!accountId || !profileId || !orderId || !["in", "cm"].includes(measurementUnit) ||
       note.length > 1200) {
     throw new functions.https.HttpsError("invalid-argument", "Choose inches or centimeters and keep the Tailor note under 1,200 characters.");
   }
 
+  if (notePhotoPath) {
+    const prefix = `measurement_note_photos/${orderId}/${context.auth.uid}/`;
+    const filename = notePhotoPath.startsWith(prefix) ? notePhotoPath.slice(prefix.length) : "";
+    if (!/^[A-Za-z0-9_.-]+\.(jpg|jpeg|png|heic|webp)$/i.test(filename)) {
+      throw new functions.https.HttpsError("invalid-argument", "The measurement note photo path is invalid.");
+    }
+    try {
+      const [metadata] = await admin.storage().bucket().file(notePhotoPath).getMetadata();
+      const size = Number(metadata.size || 0);
+      if (!text(metadata.contentType).toLowerCase().startsWith("image/") || size <= 0 || size > 10 * 1024 * 1024) {
+        throw new functions.https.HttpsError("invalid-argument", "Choose a note photo smaller than 10 MB.");
+      }
+    } catch (error) {
+      if (error instanceof functions.https.HttpsError) throw error;
+      throw new functions.https.HttpsError("failed-precondition", "The note photo could not be verified. Please retry.");
+    }
+  }
   const accountRef = db.collection("accounts").doc(accountId);
   const profileRef = accountRef.collection("profiles").doc(profileId);
   const orderRef = db.collection("orders").doc(orderId);
@@ -5075,6 +5099,7 @@ async function submitMeasurementPartnerMeasurements(data, context) {
       measurementSubmittedValues: values,
       measurementSubmittedUnit: measurementUnit,
       measurementPartnerCompletionNote: note || null,
+      measurementPartnerNotePhotoPath: notePhotoPath || null,
       measurementPartnerCompletedAt: measurementCompletedAt,
       measurementPartnerCompletedByAccountId: accountId,
       measurementPartnerCompletedByProfileId: profileId,
@@ -5141,6 +5166,7 @@ async function submitMeasurementPartnerMeasurements(data, context) {
       measurementSubmittedValues: values,
       measurementSubmittedUnit: measurementUnit,
       measurementPartnerCompletionNote: note,
+      measurementPartnerNotePhotoPath: notePhotoPath || null,
       measurementPartnerCompletedAt: measurementCompletedAt,
       orderStatusAtCompletion: text(order.status),
       createdAt: measurementCompletedAt,

@@ -64,17 +64,33 @@ Future<OptionalPickupPhotoResult> showOptionalPickupPhotoDialog({
     return const OptionalPickupPhotoResult(cancelled: false);
   }
 
-  final photo = await ImagePicker().pickImage(
-    source: choice == _PickupPhotoChoice.camera
-        ? ImageSource.camera
-        : ImageSource.gallery,
-    imageQuality: 82,
-    maxWidth: 1600,
-  );
-  if (photo == null) return const OptionalPickupPhotoResult(cancelled: true);
-  final storagePath = await OrderPickupPhotoService.upload(
-    orderId: orderId,
-    file: photo,
-  );
-  return OptionalPickupPhotoResult(cancelled: false, storagePath: storagePath);
+  try {
+    final photo = await ImagePicker().pickImage(
+      source: choice == _PickupPhotoChoice.camera
+          ? ImageSource.camera
+          : ImageSource.gallery,
+      imageQuality: 82,
+      maxWidth: 1600,
+    );
+    if (photo == null) return const OptionalPickupPhotoResult(cancelled: true);
+    final storagePath = await OrderPickupPhotoService.upload(
+      orderId: orderId,
+      file: photo,
+    );
+    return OptionalPickupPhotoResult(
+      cancelled: false,
+      storagePath: storagePath,
+    );
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not upload the pickup photo. Retry, or continue without a photo.',
+          ),
+        ),
+      );
+    }
+    return const OptionalPickupPhotoResult(cancelled: true);
+  }
 }

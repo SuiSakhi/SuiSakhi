@@ -122,3 +122,74 @@ test('measurement acceptance routes home and video requests through the UAT gate
     }
   }
 });
+
+
+test('completed measurement permits one pickup without a photo through the gateway', async () => {
+  const orderId = 'pickup-' + randomUUID();
+  const ref = db.collection('orders').doc(orderId);
+  const profile = account.collection('profiles').doc('measurementPartner');
+  const original = (await profile.get()).data();
+  try {
+    await profile.update({'partnerData.extensions.measurementPartner.serviceLocation.serviceAreaPincodes': ['411057']});
+    await ref.set({assignmentVersion: 'v1', assignmentStatus: 'finalized', status: 'pending',
+      paymentStatus: 'advancePaid', deliveryPincode: '411057',
+      measurementPartnerAccountId: id, measurementPartnerProfileId: 'measurementPartner',
+      measurementStatus: 'partner_completed', measurementSubmissionStatus: 'completed',
+      inboundPickupStatus: 'assigned', inboundPickupPartnerType: 'measurementPartner',
+      inboundPickupPartnerAccountId: id, inboundPickupPartnerProfileId: 'measurementPartner'});
+    const payload = {orderId, accountId: id, profileId: 'measurementPartner', action: 'collectInbound'};
+    await assert.rejects(dispatch('advanceProductionDeliveryOrder', payload, auth('other', '+15550000001')),
+      {code: 'permission-denied'});
+    await dispatch('advanceProductionDeliveryOrder', payload, auth('owner', phone));
+    assert.equal((await ref.get()).get('inboundPickupStatus'), 'collectedFromCustomer');
+    await assert.rejects(dispatch('advanceProductionDeliveryOrder', payload, auth('owner', phone)),
+      {code: 'permission-denied'});
+  } finally {
+    await profile.set(original);
+    await ref.delete();
+  }
+});
+
+test('measurement note photos cannot reference another user or order', async () => {
+  const payload = {orderId: 'order-a', accountId: id, profileId: 'measurementPartner',
+    measurementUnit: 'in', measurements: {}, note: ''};
+  for (const notePhotoPath of ['measurement_note_photos/order-b/owner/note.jpg',
+    'measurement_note_photos/order-a/other/note.jpg',
+    'measurement_note_photos/order-a/owner/nested/note.jpg']) {
+    await assert.rejects(dispatch('submitMeasurementPartnerMeasurements', {...payload, notePhotoPath},
+      auth('owner', phone)), {code: 'invalid-argument'});
+  }
+});
+
+test('a verified note photo is shared with the Tailor and survives measurement submission', {
+  skip: !process.env.FIREBASE_STORAGE_EMULATOR_HOST,
+}, async () => {
+  const orderId = 'measurement-photo-' + randomUUID();
+  const ref = db.collection('orders').doc(orderId);
+  const path = `measurement_note_photos/${orderId}/owner/note.jpg`;
+  const file = admin.storage().bucket().file(path);
+  const histories = account.collection('measurement_history');
+  try {
+    await file.save(Buffer.from('test image'), {contentType: 'image/jpeg'});
+    await ref.set({assignmentVersion: 'v1', assignmentStatus: 'finalized', status: 'pending',
+      paymentStatus: 'advancePaid', measurementMethod: 'video_appointment',
+      measurementPartnerAccountId: id, measurementPartnerProfileId: 'measurementPartner',
+      measurementStatus: 'appointment_scheduled', measurementAppointmentAt: new Date()});
+    const payload = {orderId, accountId: id, profileId: 'measurementPartner',
+      measurementUnit: 'in', measurements: {}, note: 'Handwritten reference', notePhotoPath: path};
+    await dispatch('submitMeasurementPartnerMeasurements', payload, auth('owner', phone));
+    const saved = await ref.get();
+    assert.equal(saved.get('measurementPartnerNotePhotoPath'), path);
+    assert.equal(saved.get('measurementPartnerCompletionNote'), 'Handwritten reference');
+    const result = await dispatch('getMeasurementPartnerAssignments',
+      {accountId: id, profileId: 'measurementPartner'}, auth('owner', phone));
+    assert.equal(result.assignments.find(item => item.orderId === orderId).measurementPartnerNotePhotoPath, path);
+  } finally {
+    await file.delete({ignoreNotFound: true});
+    const history = await histories.where('orderId', '==', orderId).get();
+    await Promise.all(history.docs.map(doc => doc.ref.delete()));
+    const events = await ref.collection('events').get();
+    await Promise.all(events.docs.map(doc => doc.ref.delete()));
+    await ref.delete();
+  }
+});

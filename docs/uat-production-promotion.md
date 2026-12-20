@@ -28,3 +28,16 @@ to `origin/suisakhi-uat` after each completed task by default.
 
 The inventory check verifies endpoint presence. Device tests are still needed
 for authentication, App Check, permissions and the complete workflow.
+
+## Measurement pickup and handwritten notes
+
+Verify pickup both with and without a photo. Confirm the assigned Tailor can
+open an optional handwritten measurement note and an unrelated account cannot.
+Check that a repeated pickup action records one handoff.
+
+The UAT `workspace-ops-uat` service account has a conditional
+`roles/storage.objectViewer` project binding named `uat_order_photo_read`.
+It permits object reads under the UAT bucket's `order_pickup_photos/` and
+`measurement_note_photos/` prefixes for server-side validation. Verify equivalent
+least-privilege access against the confirmed production bucket and identity
+before promotion. Publish the matching Storage rules with the application.

@@ -3365,6 +3365,21 @@ class _OrderCard extends StatelessWidget {
                             ),
                           ),
                       ],
+                      if ((order.measurementPartnerCompletionNote ?? '')
+                              .trim()
+                              .isNotEmpty &&
+                          order.measurementSubmittedValues?.isNotEmpty != true)
+                        Text(
+                          'Partner note · ${order.measurementPartnerCompletionNote}',
+                          style: AppTextStyles.bodySmall,
+                        ),
+                      if ((order.measurementPartnerNotePhotoPath ?? '')
+                          .trim()
+                          .isNotEmpty)
+                        PickupPhotoAttachmentButton(
+                          storagePath: order.measurementPartnerNotePhotoPath!,
+                          label: 'View handwritten measurement note',
+                        ),
                       Text(
                         'Inbound pickup · ${_inboundPickupStatusLabel(order)}',
                         style: AppTextStyles.bodySmall,

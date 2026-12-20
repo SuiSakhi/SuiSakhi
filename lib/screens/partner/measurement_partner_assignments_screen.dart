@@ -3,6 +3,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/app_colors.dart';
@@ -10,6 +11,7 @@ import '../../core/constants/app_text_styles.dart';
 import '../../core/garment_measurement_catalog.dart';
 import '../../core/partner_task_visibility.dart';
 import '../../services/order_lifecycle_service.dart';
+import '../../services/order_pickup_photo_service.dart';
 import '../../services/partner_workspace_service.dart';
 import '../../widgets/orders/delivery_pin_dialog.dart';
 import '../../widgets/orders/optional_pickup_photo_dialog.dart';
@@ -178,13 +180,13 @@ class _MeasurementPartnerAssignmentsScreenState
     });
     try {
       await WorkspaceCallable.call('setTailorAvailability', {
-            'accountId': widget.accountId,
-            'profileId': widget.profileId,
-            'partnerType': 'measurementPartner',
-            'availabilityType': forDelivery ? 'delivery' : 'measurement',
-            'available': available,
-            'availabilitySlots': slots,
-          });
+        'accountId': widget.accountId,
+        'profileId': widget.profileId,
+        'partnerType': 'measurementPartner',
+        'availabilityType': forDelivery ? 'delivery' : 'measurement',
+        'available': available,
+        'availabilitySlots': slots,
+      });
       if (!mounted) return;
       setState(() {
         if (forDelivery) {
@@ -724,6 +726,7 @@ class _MeasurementPartnerAssignmentsScreenState
                   ),
                   ...categoryOrders.map(
                     (order) => _MeasurementAssignmentCard(
+                      key: ValueKey(order['orderId']),
                       orderId: (order['orderId'] ?? '').toString(),
                       data: order,
                       accountId: widget.accountId,
@@ -803,8 +806,9 @@ class _MeasurementSupportRequestCard extends StatelessWidget {
   }
 }
 
-class _MeasurementAssignmentCard extends StatelessWidget {
+class _MeasurementAssignmentCard extends StatefulWidget {
   const _MeasurementAssignmentCard({
+    super.key,
     required this.orderId,
     required this.data,
     required this.accountId,
@@ -819,6 +823,21 @@ class _MeasurementAssignmentCard extends StatelessWidget {
   final String profileId;
   final Future<void> Function() onSaved;
   final bool showActions;
+
+  @override
+  State<_MeasurementAssignmentCard> createState() =>
+      _MeasurementAssignmentCardState();
+}
+
+class _MeasurementAssignmentCardState
+    extends State<_MeasurementAssignmentCard> {
+  bool _handoverBusy = false;
+  String get orderId => widget.orderId;
+  String get accountId => widget.accountId;
+  String get profileId => widget.profileId;
+  Map<String, dynamic> get data => widget.data;
+  bool get showActions => widget.showActions;
+  Future<void> Function() get onSaved => widget.onSaved;
 
   String _text(String key, [String fallback = '']) =>
       (data[key] ?? fallback).toString().trim();
@@ -1065,6 +1084,7 @@ class _MeasurementAssignmentCard extends StatelessWidget {
     final draft = await showDialog<_MeasurementSubmissionDraft>(
       context: context,
       builder: (_) => _MeasurementSubmissionDialog(
+        orderId: orderId,
         criteria: _measurementCriteria,
         dressType: _text('dressType', 'Garment'),
       ),
@@ -1078,6 +1098,7 @@ class _MeasurementAssignmentCard extends StatelessWidget {
         measurements: draft.measurements,
         measurementUnit: draft.measurementUnit,
         note: draft.note,
+        notePhotoPath: draft.notePhotoPath,
       );
       await onSaved();
       if (context.mounted) {
@@ -1412,7 +1433,9 @@ class _MeasurementAssignmentCard extends StatelessWidget {
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: _hasMeasurementTask && !_measurementAccepted
+                  onPressed:
+                      _handoverBusy ||
+                          (_hasMeasurementTask && !_measurementAccepted)
                       ? null
                       : () => _advanceHandover(context, 'collectInbound'),
                   icon: const Icon(Icons.inventory_2_outlined),
@@ -1485,45 +1508,47 @@ class _MeasurementAssignmentCard extends StatelessWidget {
   }
 
   Future<void> _advanceHandover(BuildContext context, String action) async {
-    String? deliveryPin;
-    String? pickupPhotoPath;
-    if (action == 'collectInbound') {
-      final photoResult = await showOptionalPickupPhotoDialog(
-        context: context,
-        orderId: orderId,
-      );
-      if (photoResult.cancelled) return;
-      pickupPhotoPath = photoResult.storagePath;
-    }
-    if (action == 'delivered') {
-      if (!context.mounted) return;
-      deliveryPin = await showDeliveryPinDialog(context);
-      if (deliveryPin == null) return;
-      if (!RegExp(r'^\d{4}$').hasMatch(deliveryPin)) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Enter the 4-digit customer delivery PIN.'),
-            ),
-          );
-        }
-        return;
-      }
-    }
-    final inbound = action == 'collectInbound' || action == 'declineInbound';
-    final assignedAccountId = _text(
-      inbound
-          ? 'inboundPickupPartnerAccountId'
-          : 'outboundHandoverPartnerAccountId',
-      accountId,
-    );
-    final assignedProfileId = _text(
-      inbound
-          ? 'inboundPickupPartnerProfileId'
-          : 'outboundHandoverPartnerProfileId',
-      profileId,
-    );
+    if (_handoverBusy) return;
+    setState(() => _handoverBusy = true);
     try {
+      String? deliveryPin;
+      String? pickupPhotoPath;
+      if (action == 'collectInbound') {
+        final photoResult = await showOptionalPickupPhotoDialog(
+          context: context,
+          orderId: orderId,
+        );
+        if (photoResult.cancelled) return;
+        pickupPhotoPath = photoResult.storagePath;
+      }
+      if (action == 'delivered') {
+        if (!context.mounted) return;
+        deliveryPin = await showDeliveryPinDialog(context);
+        if (deliveryPin == null) return;
+        if (!RegExp(r'^\d{4}$').hasMatch(deliveryPin)) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Enter the 4-digit customer delivery PIN.'),
+              ),
+            );
+          }
+          return;
+        }
+      }
+      final inbound = action == 'collectInbound' || action == 'declineInbound';
+      final assignedAccountId = _text(
+        inbound
+            ? 'inboundPickupPartnerAccountId'
+            : 'outboundHandoverPartnerAccountId',
+        accountId,
+      );
+      final assignedProfileId = _text(
+        inbound
+            ? 'inboundPickupPartnerProfileId'
+            : 'outboundHandoverPartnerProfileId',
+        profileId,
+      );
       await OrderLifecycleService.advanceDeliveryOrder(
         orderId: orderId,
         accountId: assignedAccountId,
@@ -1563,6 +1588,8 @@ class _MeasurementAssignmentCard extends StatelessWidget {
           ),
         );
       }
+    } finally {
+      if (mounted) setState(() => _handoverBusy = false);
     }
   }
 }
@@ -1579,8 +1606,10 @@ class _MeasurementSubmissionDraft {
     required this.measurements,
     required this.measurementUnit,
     required this.note,
+    this.notePhotoPath,
   });
 
+  final String? notePhotoPath;
   final Map<String, double> measurements;
   final String measurementUnit;
   final String note;
@@ -1588,10 +1617,12 @@ class _MeasurementSubmissionDraft {
 
 class _MeasurementSubmissionDialog extends StatefulWidget {
   const _MeasurementSubmissionDialog({
+    required this.orderId,
     required this.criteria,
     required this.dressType,
   });
 
+  final String orderId;
   final List<String> criteria;
   final String dressType;
 
@@ -1605,6 +1636,9 @@ class _MeasurementSubmissionDialogState
   late final Map<String, TextEditingController> _controllers;
   late final TextEditingController _noteController;
   String _measurementUnit = 'in';
+  XFile? _notePhoto;
+  bool _busy = false;
+  String? _photoError;
 
   Set<int> get _recommended =>
       GarmentMeasurementCatalog.recommendedNumbers(widget.dressType);
@@ -1643,8 +1677,56 @@ class _MeasurementSubmissionDialogState
     super.dispose();
   }
 
-  void _submit() {
-    if (!_canSubmit) return;
+  Future<void> _pickNotePhoto(ImageSource source) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _photoError = null;
+    });
+    try {
+      final photo = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 1600,
+      );
+      if (mounted && photo != null) setState(() => _notePhoto = photo);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _photoError = 'Could not open the photo picker. Please retry.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (!_canSubmit || _busy) return;
+    String? photoPath;
+    setState(() {
+      _busy = true;
+      _photoError = null;
+    });
+    try {
+      if (_notePhoto != null) {
+        photoPath = await OrderPickupPhotoService.upload(
+          orderId: widget.orderId,
+          file: _notePhoto!,
+          measurementNote: true,
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _photoError =
+              'Could not upload the note photo. Check your connection and retry, or remove it.';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
     Navigator.of(context).pop(
       _MeasurementSubmissionDraft(
         measurements: {
@@ -1654,6 +1736,7 @@ class _MeasurementSubmissionDialogState
         },
         measurementUnit: _measurementUnit,
         note: _noteController.text.trim(),
+        notePhotoPath: photoPath,
       ),
     );
   }
@@ -1698,6 +1781,37 @@ class _MeasurementSubmissionDialogState
               const SizedBox(height: 8),
               for (final criterion in orderedCriteria)
                 _measurementField(criterion),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    onPressed: _busy
+                        ? null
+                        : () => _pickNotePhoto(ImageSource.camera),
+                    icon: const Icon(Icons.camera_alt_outlined),
+                    label: const Text('Photo of handwritten note'),
+                  ),
+                  TextButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _pickNotePhoto(ImageSource.gallery),
+                    child: const Text('Choose from gallery'),
+                  ),
+                  if (_notePhoto != null)
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => setState(() => _notePhoto = null),
+                      child: const Text('Remove photo'),
+                    ),
+                ],
+              ),
+              if (_notePhoto != null) const Text('Note photo attached'),
+              if (_photoError != null)
+                Text(
+                  _photoError!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
               TextField(
                 controller: _noteController,
                 minLines: 2,
@@ -1720,8 +1834,8 @@ class _MeasurementSubmissionDialogState
           child: const Text('Cancel'),
         ),
         FilledButton(
-          onPressed: _canSubmit ? _submit : null,
-          child: const Text('Send to Tailor'),
+          onPressed: _canSubmit && !_busy ? _submit : null,
+          child: Text(_busy ? 'Please wait…' : 'Send to Tailor'),
         ),
       ],
     );

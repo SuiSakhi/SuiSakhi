@@ -54,6 +54,7 @@ beforeEach(async () => {
         assignedTailorProfileId: 'tailor-profile',
         measurementPartnerAccountId: 'acct-measurement',
         measurementPartnerProfileId: 'measurement-profile',
+        measurementStatus: 'appointment_scheduled',
         inboundPickupPartnerAccountId: 'acct-measurement',
         inboundPickupPartnerProfileId: 'delivery-profile',
         inboundPickupPartnerType: 'deliveryPartner',
@@ -375,4 +376,20 @@ test('a customer can save two private fabric comparisons and their previews', as
   }
   const saved = await db.collection('customer_wishlists/comparison-customer/items').get();
   if (saved.size !== 2) throw new Error('Both comparisons must be saved separately.');
+});
+
+
+test('handwritten measurement notes are private and only the assigned partner can upload', async () => {
+  const path = `measurement_note_photos/${orderId}/measurement-uid/note.jpg`;
+  const storage = user('measurement-uid', '+15550000102').storage();
+  await assertSucceeds(storage.ref(path).put(Buffer.from('note'), {contentType: 'image/jpeg'}));
+  await assertSucceeds(user('tailor-uid', '+15550000101').storage().ref(path).getDownloadURL());
+  await assertSucceeds(user('admin-uid').storage().ref(path).getDownloadURL());
+  await assertFails(user('other-uid', '+15550000104').storage().ref(path).getDownloadURL());
+  await assertFails(user('other-uid', '+15550000104').storage()
+    .ref(`measurement_note_photos/${orderId}/other-uid/note.jpg`)
+    .put(Buffer.from('note'), {contentType: 'image/jpeg'}));
+  await assertFails(storage.ref(`measurement_note_photos/${orderId}/measurement-uid/file.txt`)
+    .put(Buffer.from('text'), {contentType: 'text/plain'}));
+  await assertFails(storage.ref(path).put(Buffer.from('replacement'), {contentType: 'image/jpeg'}));
 });
