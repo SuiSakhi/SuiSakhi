@@ -196,7 +196,7 @@ class OwnerPartnerApplicationReviewScreen extends StatelessWidget {
           label: 'Partner type',
           value: _partnerTypeLabel(application.partnerType),
         ),
-        _ReviewDetail(label: 'Submitted', value: _formatDateTime(submittedAt)),
+        _ReviewDetail(label: application.submittedAt == null ? 'Last updated' : 'Submitted', value: _formatDateTime(submittedAt)),
 
         if (application.status == PartnerApplicationStatus.rejected &&
             application.rejectionReason?.trim().isNotEmpty == true)

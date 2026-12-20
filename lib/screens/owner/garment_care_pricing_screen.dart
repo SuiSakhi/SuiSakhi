@@ -21,6 +21,12 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
   final _tax = TextEditingController(text: '6');
   final _other = TextEditingController(text: '0');
   final _logistics = TextEditingController(text: '0');
+  final _search = TextEditingController();
+  final _rateKeys = <String, GlobalKey>{};
+  final _partnerFocus = <String, FocusNode>{};
+  final _customerFocus = <String, FocusNode>{};
+  String _query = '';
+  String? _revealOverride;
   final Map<String, TextEditingController> _customerPrices = {};
   final Map<String, TextEditingController> _partnerRates = {};
   final Map<String, TextEditingController> _itemCustomerPrices = {};
@@ -99,6 +105,10 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
     _tax.dispose();
     _other.dispose();
     _logistics.dispose();
+    _search.dispose();
+    for (final node in [..._partnerFocus.values, ..._customerFocus.values]) {
+      node.dispose();
+    }
     for (final controller in _customerPrices.values) {
       controller.dispose();
     }
@@ -253,6 +263,28 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
     }
   }
 
+  void _revealRate(String serviceId, {String? rateKey, bool customer = false}) {
+    final key = rateKey ?? serviceId;
+    final label = GarmentCareServiceCatalog.labelFor(serviceId);
+    _search.text = label;
+    _search.selection = TextSelection.collapsed(offset: label.length);
+    setState(() {
+      _query = label;
+      _revealOverride = rateKey == null ? null : serviceId;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = _rateKeys[key]?.currentContext;
+      if (target == null) return;
+      Scrollable.ensureVisible(
+        target,
+        alignment: 0.25,
+        duration: const Duration(milliseconds: 250),
+      );
+      (customer ? _customerFocus : _partnerFocus)[key]?.requestFocus();
+    });
+  }
+
   Future<void> _publish() async {
     if (_saving) return;
     final commission = double.tryParse(_commission.text.trim());
@@ -281,6 +313,7 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
       final customer = double.tryParse(_customerPrices[id]!.text.trim());
       final partner = double.tryParse(_partnerRates[id]!.text.trim());
       if (customer == null || partner == null || customer < 0 || partner < 0) {
+        _revealRate(id, customer: partner != null && partner >= 0);
         _message(
           'Enter valid partner and customer prices for ${GarmentCareServiceCatalog.labelFor(id)}.',
         );
@@ -288,6 +321,7 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
       }
       final minimumCustomer = partner * (100 + commission + tax) / 100 + other;
       if (customer + 0.01 < minimumCustomer) {
+        _revealRate(id, customer: true);
         _message(
           'Customer price for ${GarmentCareServiceCatalog.labelFor(id)} must cover the Partner rate, fees and tax.',
         );
@@ -312,6 +346,7 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
         final itemCustomer = double.tryParse(customerText);
         final itemPartner = double.tryParse(partnerText);
         if (itemCustomer == null || itemPartner == null) {
+          _revealRate(id, rateKey: key, customer: itemPartner != null);
           _message(
             'Complete both prices for ${itemType.value}, or leave both blank.',
           );
@@ -320,6 +355,7 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
         final minimumItemCustomer =
             itemPartner * (100 + commission + tax) / 100 + other;
         if (itemCustomer + 0.01 < minimumItemCustomer) {
+          _revealRate(id, rateKey: key, customer: true);
           _message(
             'Customer price for ${itemType.value} must cover the Partner rate, fees and tax.',
           );
@@ -377,78 +413,113 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
     child: Scaffold(
       backgroundColor: GarmentCareColors.background,
       appBar: AppBar(title: const Text('Garment Care Pricing')),
-      body: ListView(
+      body: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(10, 6, 10, 18),
-        children: [
-          OutlinedButton.icon(
-            onPressed: () =>
-                context.push('/owner/garment-care/inspection-templates'),
-            icon: const Icon(Icons.message_outlined),
-            label: const Text('Manage inspection messages'),
-          ),
-          if (_loadError != null)
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () =>
+                  context.push('/owner/garment-care/inspection-templates'),
+              icon: const Icon(Icons.message_outlined),
+              label: const Text('Manage inspection messages'),
+            ),
+            if (_loadError != null)
+              Card(
+                color: Colors.white,
+                child: Padding(
+                  padding: const EdgeInsets.all(10),
+                  child: Text(
+                    _loadError!,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+            if (_loading) const LinearProgressIndicator(),
+            if (_activeVersion != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 5),
+                child: Text(
+                  'Active version: ${_activeVersion!.substring(0, _activeVersion!.length < 8 ? _activeVersion!.length : 8)} · Publishing creates a new version.',
+                  style: const TextStyle(fontSize: 11),
+                ),
+              ),
             Card(
               color: Colors.white,
               child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Text(_loadError!, style: const TextStyle(fontSize: 12)),
+                padding: const EdgeInsets.all(8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Customer price = Partner rate + platform and tax percentages (on the Partner rate) + fixed other fees. Logistics is a separate fixed fee per order; customer prices remain editable.',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 3,
+                      children: [
+                        _settingField(_commission, 'Platform %'),
+                        _settingField(_tax, 'Tax %'),
+                        _settingField(_other, 'Other fee ₹'),
+                        _settingField(_logistics, 'Logistics ₹ / order'),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
-          if (_loading) const LinearProgressIndicator(),
-          if (_activeVersion != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 5),
-              child: Text(
-                'Active version: ${_activeVersion!.substring(0, _activeVersion!.length < 8 ? _activeVersion!.length : 8)} · Publishing creates a new version.',
-                style: const TextStyle(fontSize: 11),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _search,
+              decoration: InputDecoration(
+                labelText: 'Find a service or garment',
+                hintText: 'For example, Antiseptic',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _search.clear();
+                          setState(() {
+                            _query = '';
+                            _revealOverride = null;
+                          });
+                        },
+                      ),
               ),
+              onChanged: (value) => setState(() {
+                _query = value.trim();
+                _revealOverride = null;
+              }),
             ),
-          Card(
-            color: Colors.white,
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Customer price = Partner rate + platform and tax percentages (on the Partner rate) + fixed other fees. Logistics is a separate fixed fee per order; customer prices remain editable.',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 3,
-                    children: [
-                      _settingField(_commission, 'Platform %'),
-                      _settingField(_tax, 'Tax %'),
-                      _settingField(_other, 'Other fee ₹'),
-                      _settingField(_logistics, 'Logistics ₹ / order'),
-                    ],
-                  ),
-                ],
+            const SizedBox(height: 6),
+            for (
+              var groupIndex = 0;
+              groupIndex < GarmentCareServiceGroup.values.length;
+              groupIndex++
+            )
+              _groupRates(
+                GarmentCareServiceGroup.values[groupIndex],
+                groupIndex,
               ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: _saving ? null : _publish,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.publish_rounded),
+              label: Text(_saving ? 'Publishing…' : 'Publish rate card'),
             ),
-          ),
-          const SizedBox(height: 6),
-          for (
-            var groupIndex = 0;
-            groupIndex < GarmentCareServiceGroup.values.length;
-            groupIndex++
-          )
-            _groupRates(GarmentCareServiceGroup.values[groupIndex], groupIndex),
-          const SizedBox(height: 8),
-          FilledButton.icon(
-            onPressed: _saving ? null : _publish,
-            icon: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.publish_rounded),
-            label: Text(_saving ? 'Publishing…' : 'Publish rate card'),
-          ),
-        ],
+          ],
+        ),
       ),
     ),
   );
@@ -471,24 +542,52 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
     final serviceIds =
         GarmentCareServiceCatalog.serviceIdsByGroup[group.code] ??
         const <String>[];
+    final query = _query.toLowerCase();
+    final visibleIds = serviceIds
+        .where((id) {
+          if (query.isEmpty ||
+              group.label.toLowerCase().contains(query) ||
+              GarmentCareServiceCatalog.labelFor(
+                id,
+              ).toLowerCase().contains(query)) {
+            return true;
+          }
+          return GarmentCareCatalogMetadata.itemTypesForGroup(
+            group.code,
+            serviceId: id,
+          ).values.any((label) => label.toLowerCase().contains(query));
+        })
+        .toList(growable: false);
+    if (visibleIds.isEmpty) return const SizedBox.shrink();
     return Card(
       color: Colors.white,
       margin: const EdgeInsets.only(bottom: 4),
       child: ExpansionTile(
-        initiallyExpanded: groupIndex == 0,
+        key: ValueKey('${group.code}:$query'),
+        initiallyExpanded: query.isNotEmpty || groupIndex == 0,
         dense: true,
         tilePadding: const EdgeInsets.symmetric(horizontal: 8),
         childrenPadding: const EdgeInsets.fromLTRB(6, 0, 6, 5),
         title: Text(group.label, style: const TextStyle(fontSize: 14)),
         subtitle: Text(
-          '${serviceIds.length} services',
+          '${visibleIds.length} services',
           style: const TextStyle(fontSize: 11),
         ),
         children: [
           _tableHeader(),
-          for (final id in serviceIds) ...[
+          for (final id in visibleIds) ...[
             _rateRow(GarmentCareServiceCatalog.labelFor(id), id),
             ExpansionTile(
+              key: ValueKey('overrides:$id:$_revealOverride'),
+              initiallyExpanded:
+                  _revealOverride == id ||
+                  (query.isNotEmpty &&
+                      GarmentCareCatalogMetadata.itemTypesForGroup(
+                        group.code,
+                        serviceId: id,
+                      ).values.any(
+                        (label) => label.toLowerCase().contains(query),
+                      )),
               tilePadding: const EdgeInsets.symmetric(horizontal: 4),
               childrenPadding: const EdgeInsets.only(left: 12),
               dense: true,
@@ -552,6 +651,7 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
 
   Widget _rateRow(String label, String key, {bool isOverride = false}) =>
       Padding(
+        key: _rateKeys.putIfAbsent(key, () => GlobalKey()),
         padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 3),
         child: Row(
           children: [
@@ -567,22 +667,40 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
                 ),
               ),
             ),
-            Expanded(flex: 2, child: _priceField(_partnerFor(key), '')),
+            Expanded(
+              flex: 2,
+              child: _priceField(
+                _partnerFor(key),
+                '',
+                _partnerFocus.putIfAbsent(key, FocusNode.new),
+              ),
+            ),
             const SizedBox(width: 4),
-            Expanded(flex: 2, child: _priceField(_customerFor(key), '')),
+            Expanded(
+              flex: 2,
+              child: _priceField(
+                _customerFor(key),
+                '',
+                _customerFocus.putIfAbsent(key, FocusNode.new),
+              ),
+            ),
           ],
         ),
       );
 
-  Widget _priceField(TextEditingController controller, String label) =>
-      TextField(
-        controller: controller,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        decoration: pricingInputDecoration(
-          labelText: label.isEmpty ? null : label,
-          verticalPadding: 6,
-          horizontalPadding: 6,
-        ),
-        style: const TextStyle(fontSize: 11),
-      );
+  Widget _priceField(
+    TextEditingController controller,
+    String label,
+    FocusNode focusNode,
+  ) => TextField(
+    controller: controller,
+    focusNode: focusNode,
+    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+    decoration: pricingInputDecoration(
+      labelText: label.isEmpty ? null : label,
+      verticalPadding: 6,
+      horizontalPadding: 6,
+    ),
+    style: const TextStyle(fontSize: 11),
+  );
 }

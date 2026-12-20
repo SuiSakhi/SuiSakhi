@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -89,9 +90,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       });
     }
     try {
-      final response = await FirebaseFunctions.instance
-          .httpsCallable('listHelpdeskOrders')
-          .call(<String, dynamic>{'limit': 1, 'includeAdminOverview': true});
+      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'limit': 1, 'includeAdminOverview': true});
       _logOwnerDashboardTiming(
         'owner_dashboard.helpdesk_overview.function_done',
         timer,
@@ -218,9 +217,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       });
     }
     try {
-      final response = await FirebaseFunctions.instance
-          .httpsCallable('listHelpdeskOrders')
-          .call(<String, dynamic>{'limit': 500});
+      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'limit': 500});
       _logOwnerDashboardTiming('owner_dashboard.orders.function_done', timer);
       final payload = Map<String, dynamic>.from(response.data as Map);
       final rows = (payload['orders'] as List<dynamic>? ?? const [])
@@ -281,9 +278,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
 
   Future<void> _loadPartnerAvailability() async {
     try {
-      final response = await FirebaseFunctions.instance
-          .httpsCallable('listHelpdeskOrders')
-          .call(<String, dynamic>{'action': 'getAdminPartnerManagement'});
+      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'action': 'getAdminPartnerManagement'});
       final payload = Map<String, dynamic>.from(response.data as Map);
       final partners = (payload['partners'] as List<dynamic>? ?? const [])
           .whereType<Map>()

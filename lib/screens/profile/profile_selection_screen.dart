@@ -100,7 +100,7 @@ class ProfileSelectionScreen extends StatelessWidget {
 
     switch (role) {
       case 'owner':
-        return 'Owner';
+        return 'Admin';
 
       case 'support':
         return 'Helpdesk';

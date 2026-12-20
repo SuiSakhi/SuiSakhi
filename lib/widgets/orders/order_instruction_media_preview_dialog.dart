@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
+
+import '../common/build_version_label.dart';
 
 /// In-app playback for a pending local recording or an already-uploaded draft.
 class OrderInstructionMediaPreviewDialog extends StatefulWidget {
@@ -30,7 +33,9 @@ class OrderInstructionMediaPreviewDialog extends StatefulWidget {
 class _OrderInstructionMediaPreviewDialogState
     extends State<OrderInstructionMediaPreviewDialog> {
   VideoPlayerController? _controller;
+  Directory? _temporaryDirectory;
   Object? _error;
+  String? _failureStage;
   bool _loading = true;
   bool _isPlaying = false;
 
@@ -57,11 +62,38 @@ class _OrderInstructionMediaPreviewDialogState
         if (storagePath.isEmpty) {
           throw StateError('Recording location is missing.');
         }
-        final url = await FirebaseStorage.instance
+        stage = 'download_authenticated_recording';
+        final bytes = await FirebaseStorage.instance
             .ref(storagePath)
-            .getDownloadURL();
+            .getData(_isVideo ? 30 * 1024 * 1024 : 15 * 1024 * 1024)
+            .timeout(const Duration(seconds: 60));
+        if (bytes == null || bytes.isEmpty) {
+          throw StateError('The recording is empty.');
+        }
+        final directory = await Directory.systemTemp.createTemp(
+          'suisakhi-note-',
+        );
+        if (!mounted) {
+          await directory.delete(recursive: true);
+          return;
+        }
+        _temporaryDirectory = directory;
+        final rawExtension = storagePath.split('.').last.toLowerCase();
+        final extension =
+            const {
+              'm4a',
+              'mp4',
+              'mov',
+              'aac',
+              'mp3',
+              'wav',
+            }.contains(rawExtension)
+            ? rawExtension
+            : (_isVideo ? 'mp4' : 'm4a');
+        final file = File('${directory.path}/recording.$extension');
+        await file.writeAsBytes(bytes, flush: true);
         if (!mounted) return;
-        controller = VideoPlayerController.networkUrl(Uri.parse(url));
+        controller = VideoPlayerController.file(file);
       }
 
       _controller = controller;
@@ -85,6 +117,7 @@ class _OrderInstructionMediaPreviewDialogState
       if (!mounted) return;
       setState(() {
         _error = error;
+        _failureStage = stage;
         _loading = false;
       });
     }
@@ -112,7 +145,14 @@ class _OrderInstructionMediaPreviewDialogState
   @override
   void dispose() {
     _controller?.removeListener(_onPlaybackChanged);
-    _controller?.dispose();
+    final controller = _controller;
+    final directory = _temporaryDirectory;
+    unawaited(() async {
+      if (controller != null) await controller.dispose();
+      if (directory != null && await directory.exists()) {
+        await directory.delete(recursive: true).catchError((_) => directory);
+      }
+    }());
     super.dispose();
   }
 
@@ -123,7 +163,18 @@ class _OrderInstructionMediaPreviewDialogState
     final previewWidth = (screen.width * .78).clamp(220.0, 440.0).toDouble();
     final maxVideoHeight = screen.height * .42;
     return AlertDialog(
-      title: Text(_isVideo ? 'Preview video note' : 'Listen to voice note'),
+      title: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_isVideo ? 'Preview video note' : 'Listen to voice note'),
+          const SizedBox(height: 4),
+          DefaultTextStyle(
+            style: Theme.of(context).textTheme.labelSmall ?? const TextStyle(),
+            child: const BuildVersionLabel(),
+          ),
+        ],
+      ),
       content: SizedBox(
         width: previewWidth,
         child: _loading
@@ -132,8 +183,20 @@ class _OrderInstructionMediaPreviewDialogState
                 child: Center(child: CircularProgressIndicator()),
               )
             : _error != null || controller == null
-            ? const Text(
-                'This recording could not be opened. Check your connection and try again.',
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'This recording could not be opened. Please try again.',
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Code: ${_failureStage ?? 'unknown'}/'
+                    '${_error is FirebaseException ? (_error as FirebaseException).code : 'player'}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
               )
             : Column(
                 mainAxisSize: MainAxisSize.min,

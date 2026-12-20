@@ -55,3 +55,6 @@ doc/product_Docs/TECHNICAL_GUIDE.md
 
 # Local SuiSakhi architecture/review archive - never commit
 .suisakhi_archive/
+
+# Local regression dependencies
+tools/regression/node_modules/

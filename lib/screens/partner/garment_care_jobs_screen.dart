@@ -17,7 +17,7 @@ import '../../core/garment_care_guidance.dart';
 import '../../models/garment_care_completion_template.dart';
 import '../../models/garment_care_domain.dart';
 import '../../services/garment_care_service.dart';
-import '../../widgets/audio_note_player.dart';
+import '../../widgets/orders/care_voice_note_link.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_availability_card.dart';
 
@@ -1183,6 +1183,7 @@ class _GarmentCareJobsScreenState extends State<GarmentCareJobsScreen> {
                           alignment: Alignment.centerLeft,
                           child: _PartnerCareAudioNote(
                             jobId: job.id,
+                            storagePath: careAudioPath,
                             accountId: accountId,
                             profileId: profileId,
                           ),
@@ -2374,26 +2375,22 @@ class _PartnerGarmentCarePhoto extends StatelessWidget {
 class _PartnerCareAudioNote extends StatelessWidget {
   const _PartnerCareAudioNote({
     required this.jobId,
+    required this.storagePath,
     required this.accountId,
     required this.profileId,
   });
 
   final String jobId;
+  final String storagePath;
   final String accountId;
   final String profileId;
 
   @override
-  Widget build(BuildContext context) => AudioNotePlayer(
-    compact: true,
-    label: 'Listen to customer voice note',
-    resolveUrl: () async {
-      final details = await GarmentCareService.partnerServiceJobDetails(
-        jobId: jobId,
-        accountId: accountId,
-        profileId: profileId,
-      );
-      return details['instructionAudioUrl']?.toString();
-    },
+  Widget build(BuildContext context) => CareVoiceNoteLink(
+    jobId: jobId,
+    storagePath: storagePath,
+    accountId: accountId,
+    profileId: profileId,
   );
 }
 
@@ -5948,9 +5945,10 @@ class _CustodyShipmentCardState extends State<_CustodyShipmentCard> {
             'Could not reach the delivery service. Refresh this transfer before retrying; its status may take a moment to update.',
           'deadline-exceeded' =>
             'Delivery confirmation timed out. Refresh this transfer before retrying; the handover may already be recorded.',
-          'not-found' when errorMessage == null ||
-              errorMessage.isEmpty ||
-              errorMessage.toUpperCase() == 'NOT_FOUND' =>
+          'not-found'
+              when errorMessage == null ||
+                  errorMessage.isEmpty ||
+                  errorMessage.toUpperCase() == 'NOT_FOUND' =>
             'Delivery confirmation is unavailable. Please ask the app administrator to update the Garment Care service.',
           _ => errorMessage ?? 'Could not confirm Customer handover.',
         };

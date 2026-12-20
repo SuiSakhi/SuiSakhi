@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
@@ -20,6 +21,7 @@ class _OwnerPartnerApplicationsScreenState
   PartnerApplicationStatus? _selectedStatus;
 
   static const _visibleStatuses = [
+    PartnerApplicationStatus.draft,
     PartnerApplicationStatus.submitted,
     PartnerApplicationStatus.underReview,
     PartnerApplicationStatus.changesRequested,
@@ -509,9 +511,27 @@ class _PartnerApplicationCard extends StatelessWidget {
             ),
           _DetailRow(
             icon: Icons.schedule_outlined,
-            label: 'Submitted',
+            label: application.submittedAt == null ? 'Last updated' : 'Submitted',
             value: _formatDateTime(submittedAt),
           ),
+          if (application.status == PartnerApplicationStatus.draft &&
+              application.mobileE164?.trim().isNotEmpty == true) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.phone_outlined),
+              label: const Text('Contact applicant'),
+              onPressed: () async {
+                final phone = application.mobileE164!.trim();
+                final launched = await launchUrl(Uri(scheme: 'tel', path: phone),
+                    mode: LaunchMode.externalApplication);
+                if (!launched && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Could not open the phone app.')),
+                  );
+                }
+              },
+            ),
+          ],
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
@@ -579,7 +599,7 @@ class _PartnerApplicationCard extends StatelessWidget {
   static String _statusLabel(PartnerApplicationStatus status) {
     switch (status) {
       case PartnerApplicationStatus.draft:
-        return 'Draft';
+        return 'Application in draft';
       case PartnerApplicationStatus.submitted:
         return 'Pending to Review';
       case PartnerApplicationStatus.underReview:

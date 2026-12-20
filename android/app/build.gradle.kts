@@ -15,6 +15,13 @@ dependencies {
     implementation("com.google.firebase:firebase-auth:24.2.0")
 }
 
+// Play internal testing uses an upload key supplied outside the repository.
+// Local builds retain their existing debug signing unless explicitly opted in.
+val useUatPlayUploadKey = providers.environmentVariable("SUI_SAKHI_PLAY_UPLOAD").orNull == "true"
+fun requiredUatSigningValue(name: String): String =
+    providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+        ?: error("Missing $name for UAT Play upload signing")
+
 android {
     namespace = "com.suisakhi.app"
     compileSdk = flutter.compileSdkVersion
@@ -40,11 +47,22 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (useUatPlayUploadKey) {
+            create("uatPlayUpload") {
+                storeFile = file(requiredUatSigningValue("SUI_SAKHI_UPLOAD_KEYSTORE"))
+                storePassword = requiredUatSigningValue("SUI_SAKHI_UPLOAD_STORE_PASSWORD")
+                keyAlias = requiredUatSigningValue("SUI_SAKHI_UPLOAD_KEY_ALIAS")
+                keyPassword = requiredUatSigningValue("SUI_SAKHI_UPLOAD_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(
+                if (useUatPlayUploadKey) "uatPlayUpload" else "debug"
+            )
         }
     }
 }

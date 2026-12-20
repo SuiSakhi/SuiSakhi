@@ -44,7 +44,7 @@ function setup() {
   return { flow, db, users, auth, provider, advance: n => { time += n; },
     failSend: () => { failSend = true; }, sends: () => sends };
 }
-const phone = "+919850152473", ip = "test-ip";
+const phone = "+919999990001", ip = "test-ip";
 const rejectsCode = (promise, code) => assert.rejects(promise, e => e.code === code);
 test("valid OTP signs in once and reuses the existing UID", async () => {
   const s = setup(), first = await s.flow.start(phone, ip);
@@ -94,6 +94,21 @@ test("validation and rate limits fail closed", async () => {
   await rejectsCode(s.flow.start("123", ip), "invalid-argument");
   await rejectsCode(s.flow.start(phone, ""), "unavailable");
   await rejectsCode(s.flow.verify("bad", "123456"), "invalid-argument");
-  for (let i = 0; i < 5; i++) { await s.flow.start(phone, ip); s.advance(180000); }
-  await rejectsCode(s.flow.start(phone, ip), "resource-exhausted");
+  for (let i = 0; i < 6; i++) { await s.flow.start(phone, ip); s.advance(180000); }
+  // The shared IP limit still protects SMS spend.
+  for (let i = 0; i < 9; i++) { await s.flow.start(phone, ip); s.advance(180000); }
+  const sameWindow = setup();
+  for (let i = 0; i < 15; i++) {
+    await sameWindow.flow.start("+919850" + String(100000 + i), ip);
+  }
+  await assert.rejects(sameWindow.flow.start(phone, ip), e =>
+    e.code === "resource-exhausted" && e.details.retryAfterSeconds === 900);
+});
+
+test("provider outages do not consume invalid-code attempts", async () => {
+  const s = setup(), c = await s.flow.start(phone, ip);
+  s.provider.verify = async () => { throw new Error("provider offline"); };
+  for (let i = 0; i < 6; i++) await rejectsCode(s.flow.verify(c.challengeId, "000000"), "unavailable");
+  s.provider.verify = async () => true;
+  assert.equal((await s.flow.verify(c.challengeId, "123456")).token, "token-for-uid-0");
 });

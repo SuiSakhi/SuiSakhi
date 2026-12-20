@@ -189,8 +189,14 @@ class CatalogueDesignService {
     required String fabricImageBase64,
     required String fabricMimeType,
   }) async {
+    final endpoint = Firebase.app().options.projectId == 'suisakhi-uat'
+        ? 'generateCatalogueFabricPreviewsV2'
+        : 'generateCatalogueFabricPreviews';
     final result = await _functions
-        .httpsCallable('generateCatalogueFabricPreviews')
+        .httpsCallable(
+          endpoint,
+          options: HttpsCallableOptions(timeout: const Duration(seconds: 560)),
+        )
         .call({
           'designId': designId,
           'versionId': versionId,

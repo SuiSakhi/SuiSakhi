@@ -1,0 +1,16 @@
+const {execFileSync}=require('node:child_process');
+const token=execFileSync('gcloud',['auth','print-access-token'],{encoding:'utf8'}).trim();
+async function request(project,url,body){const r=await fetch(url,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'x-goog-user-project':project,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});let j=await r.json();if(!r.ok)throw Error(r.status+' '+(j.error?.status||''));return j}
+const root=p=>'https://firestore.googleapis.com/v1/projects/'+p+'/databases/(default)/documents';
+function dec(v){if(!v)return null;if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v)return v.doubleValue;if('timestampValue'in v)return v.timestampValue;if('arrayValue'in v)return (v.arrayValue.values||[]).map(dec);if('mapValue'in v)return fields(v.mapValue.fields||{});return null}
+function fields(f){return Object.fromEntries(Object.entries(f).map(([k,v])=>[k,dec(v)]))}
+async function list(p,path){let docs=[],page='';do{let j=await request(p,root(p)+'/'+path+'?pageSize=100'+(page?'&pageToken='+encodeURIComponent(page):''));docs.push(...(j.documents||[]).map(d=>({id:d.name.split('/').pop(),data:fields(d.fields||{})})));page=j.nextPageToken}while(page);return docs}
+async function get(p,path){try{return fields((await request(p,root(p)+'/'+path)).fields||{})}catch(e){if(e.message.startsWith('404'))return null;throw e}}
+(async()=>{
+const p='suisakhi-uat',source='suisakhitest',st=await list(p,'catalogue_migration_staging');
+const groups=new Map();for(const row of st){let d=row.data.sourceDesign;if(!d)continue;let k=d.ownerAccountId+'/'+d.ownerProfileId;let g=groups.get(k)||{account:d.ownerAccountId,profile:d.ownerProfileId,designs:[]};g.designs.push({title:d.title,type:d.commercial?.commercialType,charge:d.commercial?.approvedDesignCharge,currency:d.commercial?.currency,royaltyRulePresent:!!d.commercial?.royaltyRuleId});groups.set(k,g)}
+const accounts=await list(p,'accounts');let candidates=[];for(const a of accounts){for(const pr of await list(p,'accounts/'+a.id+'/profiles')){if(pr.data.partnerType==='designer')candidates.push({account:a.id,profile:pr.id,data:pr.data});}}
+const norm=x=>String(x||'').trim().toLowerCase().replace(/\s+/g,' ');
+for(const g of groups.values()){let src=await get(source,'accounts/'+g.account+'/profiles/'+g.profile);let names=[src?.displayName,src?.businessName,src?.shopName].map(norm).filter(Boolean);let matches=candidates.filter(c=>[c.data.displayName,c.data.businessName,c.data.shopName].map(norm).some(n=>n&&names.includes(n)));console.log(JSON.stringify({sourceLabel:src?.businessName||src?.shopName||src?.displayName||'Unnamed designer',designs:g.designs,candidateCount:matches.length,candidates:matches.map(c=>({accountId:c.account,profileId:c.profile,approved:c.data.approvalStatus==='approved'&&c.data.kycStatus==='verified'&&c.data.status==='active'}))}));}
+console.log('UAT designer profiles',candidates.length,'published designs',(await list(p,'designs')).filter(d=>d.data.publicationStatus==='published').length);
+})().catch(e=>{console.error(e.message);process.exitCode=1});

@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
@@ -176,9 +177,7 @@ class _MeasurementPartnerAssignmentsScreenState
       _availabilityError = null;
     });
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('setTailorAvailability')
-          .call({
+      await WorkspaceCallable.call('setTailorAvailability', {
             'accountId': widget.accountId,
             'profileId': widget.profileId,
             'partnerType': 'measurementPartner',

@@ -1,8 +1,8 @@
+import 'workspace_callable.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 
 import '../models/payment_models.dart';
 
@@ -48,13 +48,11 @@ class OrderLifecyclePolicy {
 class OrderLifecycleService {
   OrderLifecycleService._();
 
-  static final _functions = FirebaseFunctions.instance;
-
   static Future<Map<String, dynamic>> _call(
     String name,
     Map<String, dynamic> data,
   ) async {
-    final result = await _functions.httpsCallable(name).call(data);
+    final result = await WorkspaceCallable.call(name, data);
     return result.data is Map
         ? Map<String, dynamic>.from(result.data as Map)
         : const <String, dynamic>{};
@@ -104,6 +102,25 @@ class OrderLifecycleService {
       if (accountId?.trim().isNotEmpty == true) 'accountId': accountId!.trim(),
       if (profileId?.trim().isNotEmpty == true) 'profileId': profileId!.trim(),
     });
+  }
+
+  static Future<String> authorizeTailoringInstructionPlayback({
+    required String orderId,
+    required String storagePath,
+    String? accountId,
+    String? profileId,
+  }) async {
+    final result = await _call('getTailoringOrderInstructionMediaUrl', {
+      'orderId': orderId,
+      'storagePath': storagePath,
+      'accessMode': 'storage',
+      if (accountId?.isNotEmpty == true) 'accountId': accountId,
+      if (profileId?.isNotEmpty == true) 'profileId': profileId,
+    });
+    if (result['storagePath'] != storagePath) {
+      throw StateError('The recording could not be authorized.');
+    }
+    return storagePath;
   }
 
   static Future<Uri> getTailoringOrderInstructionMediaUrl({

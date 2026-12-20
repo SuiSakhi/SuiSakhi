@@ -47,7 +47,7 @@ async function handle(fn) {
   requireUat();
   try { return await fn(); }
   catch (e) {
-    if (e instanceof FlowError) throw new HttpsError(e.code, e.message);
+    if (e instanceof FlowError) throw new HttpsError(e.code, e.message, e.details);
     throw new HttpsError("unavailable", "Verification unavailable. Try again later.");
   }
 }

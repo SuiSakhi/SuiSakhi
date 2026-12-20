@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -62,174 +63,195 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
     _loadData();
   }
 
+  String? _ordersError;
+
   Future<void> _loadData() async {
-    // Do not reuse a previous profile if the signed-in account changed or the
-    // current account no longer has an approved Delivery Partner profile.
+    await _loadPartnerAvailability();
+    if (!mounted) return;
+    await _loadDeliveryOrders();
+  }
+
+  Future<void> _loadPartnerAvailability() async {
     _deliveryAccountId = null;
     _deliveryProfileId = null;
-    final myEmail = AppState.instance.profile?.email ?? '';
     try {
       var accountId = widget.accountId.trim();
       if (accountId.isEmpty) {
         final phone = FirebaseAuth.instance.currentUser?.phoneNumber?.trim();
         if (phone != null && phone.isNotEmpty) {
           accountId =
-              await AppState.instance.fetchAccountIdForMobile(phone) ?? '';
+              await AppState.instance.fetchAccountIdForMobile(
+                phone,
+                rethrowOnError: true,
+              ) ??
+              '';
         }
       }
-      if (accountId.isNotEmpty) {
-        final profiles = await AppState.instance.fetchActiveProfilesForAccount(
-          accountId,
-        );
-        final requestedProfile = widget.profileId.trim();
-        final matches = profiles
-            .where((profile) {
-              final id =
-                  (profile['profileId'] ?? profile['docId'] ?? profile['id'])
-                      ?.toString()
-                      .trim();
-              return profile['partnerType'] == 'deliveryPartner' &&
-                  profile['role'] == 'partner' &&
-                  (requestedProfile.isEmpty || id == requestedProfile);
-            })
-            .toList(growable: false);
-        final profile = matches.isEmpty ? null : matches.first;
-        final profileId = profile == null
-            ? ''
-            : (profile['profileId'] ?? profile['docId'] ?? profile['id'])
-                      ?.toString()
-                      .trim() ??
-                  '';
-        _deliveryAccountId = accountId;
-        _deliveryProfileId = profileId.isEmpty ? null : profileId;
-        if (profile != null && mounted) {
-          final approved =
-              profile['status'] == 'active' &&
-              profile['operationalStatus'] == 'active' &&
-              profile['activationStatus'] == 'active' &&
-              profile['approvalStatus'] == 'approved' &&
-              profile['kycStatus'] == 'verified';
-          setState(() {
-            _availabilityReady = approved;
-            _availableForOrders =
-                approved && profile['availabilityStatus'] != 'unavailable';
-            _availabilitySlots = readPartnerAvailabilitySlots(
-              profile,
-              extensionKey: 'deliveryPartner',
+      final profiles = accountId.isEmpty
+          ? <Map<String, dynamic>>[]
+          : await AppState.instance.fetchActiveProfilesForAccount(
+              accountId,
+              rethrowOnError: true,
             );
-            _availabilityLoaded = true;
-            _availabilityError = null;
-          });
-        } else if (mounted) {
-          setState(() {
-            _availabilityLoaded = true;
-            _availabilityReady = false;
-            _availableForOrders = false;
-            _availabilityError =
-                'An active Delivery Partner profile could not be found.';
-          });
+      final requestedProfile = widget.profileId.trim();
+      final matches = profiles.where((profile) {
+        final id = (profile['profileId'] ?? profile['docId'] ?? profile['id'])
+            ?.toString()
+            .trim();
+        return profile['partnerType'] == 'deliveryPartner' &&
+            profile['role'] == 'partner' &&
+            (requestedProfile.isEmpty || id == requestedProfile);
+      });
+      final profile = matches.isEmpty ? null : matches.first;
+      final profileId =
+          (profile?['profileId'] ?? profile?['docId'] ?? profile?['id'])
+              ?.toString()
+              .trim() ??
+          '';
+      if (!mounted) return;
+      final approved =
+          profile != null &&
+          profile['status'] == 'active' &&
+          profile['operationalStatus'] == 'active' &&
+          profile['activationStatus'] == 'active' &&
+          profile['approvalStatus'] == 'approved' &&
+          profile['kycStatus'] == 'verified';
+      setState(() {
+        _deliveryAccountId = accountId.isEmpty ? null : accountId;
+        _deliveryProfileId = profileId.isEmpty ? null : profileId;
+        _availabilityReady = approved;
+        _availableForOrders =
+            approved && profile['availabilityStatus'] != 'unavailable';
+        _availabilitySlots = profile == null
+            ? const []
+            : readPartnerAvailabilitySlots(
+                profile,
+                extensionKey: 'deliveryPartner',
+              );
+        _availabilityLoaded = true;
+        _availabilityError = accountId.isEmpty
+            ? 'Sign in with an active Delivery Partner account.'
+            : profile == null
+            ? 'An active Delivery Partner profile could not be found.'
+            : null;
+      });
+    } catch (error, stack) {
+      debugPrint('Delivery availability load failed: ${error.runtimeType}');
+      debugPrintStack(stackTrace: stack, maxFrames: 4);
+      if (!mounted) return;
+      setState(() {
+        _availabilityLoaded = true;
+        _availabilityReady = false;
+        _availableForOrders = false;
+        _availabilityError =
+            'Could not load delivery availability. Please retry.';
+      });
+    }
+  }
+
+  Future<void> _loadDeliveryOrders() async {
+    final accountId = _deliveryAccountId;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _ordersError = null;
+      _available = [];
+      _mine = [];
+      _inboundPickups = [];
+    });
+    if (accountId == null || _deliveryProfileId == null || uid == null) {
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
+    try {
+      final orders = FirebaseFirestore.instance.collection('orders');
+      final results = await Future.wait([
+        orders
+            .where('outboundHandoverPartnerAccountId', isEqualTo: accountId)
+            .get(),
+        orders.where('deliveryPartnerAccountId', isEqualTo: accountId).get(),
+        orders
+            .where('inboundPickupPartnerAccountId', isEqualTo: accountId)
+            .get(),
+        orders.where('deliveryPartnerId', isEqualTo: uid).get(),
+      ]);
+      final byId = <String, DressOrder>{};
+      for (final snapshot in results) {
+        for (final doc in snapshot.docs) {
+          byId[doc.id] = _fromDoc(doc);
         }
-      } else if (mounted) {
-        setState(() {
-          _availabilityLoaded = true;
-          _availabilityReady = false;
-          _availableForOrders = false;
-          _availabilityError =
-              'Sign in with an active Delivery Partner account.';
-        });
       }
-      // Load subscription info
-      if (myEmail.isNotEmpty) {
+      final all = byId.values.toList();
+      if (!mounted) return;
+      setState(() {
+        _available = all
+            .where(
+              (order) =>
+                  order.usesProductionAssignment &&
+                  order.paymentStatus == PaymentStatus.fullyPaid &&
+                  order.outboundHandoverStatus == 'assigned' &&
+                  order.outboundHandoverPartnerAccountId == accountId &&
+                  order.outboundHandoverPartnerType == 'deliveryPartner' &&
+                  order.outboundHandoverPartnerProfileId == _deliveryProfileId,
+            )
+            .toList();
+        _mine =
+            all
+                .where(
+                  (order) =>
+                      (order.deliveryPartnerAccountId == accountId &&
+                              order.deliveryPartnerProfileId ==
+                                  _deliveryProfileId ||
+                          !order.usesProductionAssignment &&
+                              order.deliveryPartnerId == uid) &&
+                      (order.status == OrderStatus.outForDelivery ||
+                          order.status == OrderStatus.delivered),
+                )
+                .toList()
+              ..sort((a, b) => b.orderDate.compareTo(a.orderDate));
+        _inboundPickups =
+            all
+                .where(
+                  (order) =>
+                      order.status != OrderStatus.cancelled &&
+                      order.inboundPickupStatus == 'assigned' &&
+                      order.inboundPickupPartnerAccountId == accountId &&
+                      order.inboundPickupPartnerProfileId ==
+                          _deliveryProfileId &&
+                      order.inboundPickupPartnerType == 'deliveryPartner',
+                )
+                .toList()
+              ..sort((a, b) => b.orderDate.compareTo(a.orderDate));
+        _loading = false;
+      });
+    } catch (error, stack) {
+      debugPrint('Delivery orders load failed: ${error.runtimeType}');
+      debugPrintStack(stackTrace: stack, maxFrames: 4);
+      if (!mounted) return;
+      setState(() {
+        _ordersError = 'Could not load assigned deliveries. Please retry.';
+        _loading = false;
+      });
+    }
+    final email = AppState.instance.profile?.email ?? '';
+    if (email.isNotEmpty) {
+      try {
         final sub = await FirebaseFirestore.instance
             .collection('subscriptions')
-            .doc(myEmail.toLowerCase())
+            .doc(email.toLowerCase())
             .get();
-        if (sub.exists) {
-          final data = sub.data()!;
+        final data = sub.data();
+        if (data != null && mounted) {
           final until = (data['subscribedUntil'] as Timestamp?)?.toDate();
-          _subscriptionActive =
-              data['active'] == true &&
-              (until == null || until.isAfter(DateTime.now()));
+          setState(
+            () => _subscriptionActive =
+                data['active'] == true &&
+                (until == null || until.isAfter(DateTime.now())),
+          );
         }
-      }
-
-      // Orders ready for delivery (available to pick up)
-      final availSnap = await FirebaseFirestore.instance
-          .collection('orders')
-          .where('status', isEqualTo: 'readyForPickup')
-          .get();
-
-      // Orders assigned to me
-      final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
-      final mineSnap = await FirebaseFirestore.instance
-          .collection('orders')
-          .where('deliveryPartnerId', isEqualTo: uid)
-          .get();
-      final pickupSnap =
-          _deliveryAccountId == null || _deliveryProfileId == null
-          ? null
-          : await FirebaseFirestore.instance
-                .collection('orders')
-                .where(
-                  'inboundPickupPartnerAccountId',
-                  isEqualTo: _deliveryAccountId,
-                )
-                .where('inboundPickupStatus', isEqualTo: 'assigned')
-                .get();
-
-      if (mounted) {
-        setState(() {
-          _available = availSnap.docs
-              .map((d) => _fromDoc(d))
-              .where(
-                (order) =>
-                    (!order.usesProductionAssignment && _availableForOrders) ||
-                    (order.usesProductionAssignment &&
-                        order.paymentStatus == PaymentStatus.fullyPaid &&
-                        order.outboundHandoverStatus == 'assigned' &&
-                        const {
-                          'measurementPartner',
-                          'deliveryPartner',
-                        }.contains(order.outboundHandoverPartnerType) &&
-                        order.outboundHandoverPartnerAccountId ==
-                            _deliveryAccountId),
-              )
-              .toList();
-          _mine =
-              mineSnap.docs
-                  .map((d) => _fromDoc(d))
-                  .where(
-                    (o) =>
-                        o.status == OrderStatus.outForDelivery ||
-                        o.status == OrderStatus.delivered,
-                  )
-                  .toList()
-                ..sort((a, b) => b.orderDate.compareTo(a.orderDate));
-          _inboundPickups =
-              pickupSnap == null
-                    ? <DressOrder>[]
-                    : pickupSnap.docs
-                          .map(_fromDoc)
-                          .where(
-                            (order) =>
-                                order.status != OrderStatus.cancelled &&
-                                const {
-                                  'measurementPartner',
-                                  'deliveryPartner',
-                                }.contains(order.inboundPickupPartnerType),
-                          )
-                          .toList()
-                ..sort((a, b) => b.orderDate.compareTo(a.orderDate));
-          _loading = false;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _availabilityLoaded = true;
-          _availabilityError = 'Could not load delivery availability.';
-          _loading = false;
-        });
+      } catch (error) {
+        debugPrint('Delivery subscription load failed: ${error.runtimeType}');
       }
     }
   }
@@ -257,15 +279,13 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
     }
     setState(() => _availabilitySaving = true);
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('setTailorAvailability')
-          .call({
-            'accountId': accountId,
-            'profileId': profileId,
-            'partnerType': 'deliveryPartner',
-            'available': available,
-            'availabilitySlots': slots,
-          });
+      await WorkspaceCallable.call('setTailorAvailability', {
+        'accountId': accountId,
+        'profileId': profileId,
+        'partnerType': 'deliveryPartner',
+        'available': available,
+        'availabilitySlots': slots,
+      });
       if (!mounted) return;
       setState(() {
         _availableForOrders = available;
@@ -402,6 +422,19 @@ class _DeliveryDashboardScreenState extends State<DeliveryDashboardScreen> {
                     ? const Padding(
                         padding: EdgeInsets.symmetric(vertical: 48),
                         child: Center(child: CircularProgressIndicator()),
+                      )
+                    : _ordersError != null && _serviceGroup != 1
+                    ? Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          children: [
+                            Text(_ordersError!, textAlign: TextAlign.center),
+                            TextButton(
+                              onPressed: _loadData,
+                              child: const Text('Retry'),
+                            ),
+                          ],
+                        ),
                       )
                     : _serviceGroup == 1
                     ? _buildGarmentCareDeliveries()

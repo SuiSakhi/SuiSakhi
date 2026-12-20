@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/app_state.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
+import 'workspace_profile_switcher.dart';
 
   class CustomerProfileScreen extends StatefulWidget {
     const CustomerProfileScreen({super.key});
@@ -92,6 +93,7 @@ import '../../core/constants/app_text_styles.dart';
           ),
           const SizedBox(height: 20),
 
+          const WorkspaceProfileSwitcher(),
           const _SectionTitle(title: 'Personal Information'),
           _InfoTile(
             icon: Icons.person_outline,

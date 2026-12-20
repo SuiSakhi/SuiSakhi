@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -50,9 +51,7 @@ class _OwnerCustomer360ScreenState extends State<OwnerCustomer360Screen> {
       // Refresh the Firebase ID token before the admin callable. This refreshes
       // the existing session and does not send a phone verification SMS.
       await user.getIdToken(true);
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('listHelpdeskOrders')
-          .call(<String, dynamic>{
+      final result = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{
             'action': 'searchAdminCustomer360',
             'query': query,
           });

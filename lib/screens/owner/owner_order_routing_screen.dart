@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -52,9 +53,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
       });
     }
     try {
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('getAdminOrderRoutingQueue')
-          .call(<String, dynamic>{'limit': 500});
+      final result = await WorkspaceCallable.call('getAdminOrderRoutingQueue', <String, dynamic>{'limit': 500});
       final payload = Map<String, dynamic>.from(result.data as Map);
       final rows = (payload['orders'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -124,9 +123,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
   Future<void> _manageOrder(Map<String, dynamic> order) async {
     final orderId = (order['orderId'] ?? '').toString();
     try {
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('getAdminOrderRoutingCandidates')
-          .call(<String, dynamic>{'orderId': orderId});
+      final result = await WorkspaceCallable.call('getAdminOrderRoutingCandidates', <String, dynamic>{'orderId': orderId});
       final payload = Map<String, dynamic>.from(result.data as Map);
       final candidates = _mapList(payload['candidates']);
       final overrideCandidates = _mapList(payload['overrideCandidates']);
@@ -166,9 +163,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
     String orderId,
     List<Map<String, dynamic>> ordered,
   ) async {
-    await FirebaseFunctions.instance
-        .httpsCallable('updateTailorRoutingPriority')
-        .call({
+    await WorkspaceCallable.call('updateTailorRoutingPriority', {
           'orderId': orderId,
           'orderedTailors': ordered
               .map(
@@ -188,9 +183,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
     required bool manualOverride,
     String? reason,
   }) async {
-    await FirebaseFunctions.instance
-        .httpsCallable('sendAdminTailorOrderOffer')
-        .call({
+    await WorkspaceCallable.call('sendAdminTailorOrderOffer', {
           'orderId': orderId,
           'accountId': candidate['accountId'],
           'profileId': candidate['profileId'],
@@ -206,9 +199,7 @@ class _OwnerOrderRoutingScreenState extends State<OwnerOrderRoutingScreen> {
   Future<void> _assignInboundPickup(Map<String, dynamic> order) async {
     final orderId = (order['orderId'] ?? '').toString();
     try {
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('getAdminInboundPickupCandidates')
-          .call(<String, dynamic>{'orderId': orderId});
+      final result = await WorkspaceCallable.call('getAdminInboundPickupCandidates', <String, dynamic>{'orderId': orderId});
       final payload = Map<String, dynamic>.from(result.data as Map);
       final candidates = _mapList(payload['candidates']);
       if (!mounted) return;

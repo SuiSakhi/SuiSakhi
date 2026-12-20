@@ -306,3 +306,67 @@ test('Rental and Event offline requests use the shared Helpdesk lifecycle withou
   assert.equal(activity.size, 1);
   assert.equal(activity.docs[0].get('actorRole'), 'support');
 });
+
+test('only the current approved Tailor can obtain a linked recording playback grant', async () => {
+  const id = orderId('recording-access');
+  const accountId = `${testRunId}-recording-tailor`;
+  const profileId = 'tailor-profile';
+  const offerId = 'offer-1';
+  const storagePath = `order_instruction_media/customer-owner/orders/${id}/voice.m4a`;
+  createdAccountIds.add(accountId);
+  const account = db.doc(`accounts/${accountId}`);
+  const profile = account.collection('profiles').doc(profileId);
+  const offer = profile.collection('order_offers').doc(offerId);
+  const grant = db.doc(`order_note_access/${id}/actors/tailor-uid`);
+  try {
+    await seedOrder(id, {assignmentStatus: 'offered', instructionMedia: [{kind: 'audio', storagePath}]});
+    await account.set({mobileE164: '+15550000999'});
+    await profile.set({role: 'partner', partnerType: 'tailor', status: 'active',
+      operationalStatus: 'active', activationStatus: 'active', approvalStatus: 'approved', kycStatus: 'verified'});
+    await db.doc(`order_assignment_state/${id}`).set({
+      status: 'offered', currentOfferId: offerId, activeCandidate: {accountId, profileId},
+    });
+    await offer.set({offerId, status: 'offered', targetAccountId: accountId, targetProfileId: profileId,
+      expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + 60000)});
+    const args = {orderId: id, storagePath, accountId, profileId, accessMode: 'storage'};
+    assert.deepEqual(await tailoring.getTailoringOrderInstructionMediaUrl.run(args, auth('tailor-uid')), {storagePath});
+    assert.equal((await grant.get()).get('customerUid'), 'customer-owner');
+    await assert.rejects(() => tailoring.getTailoringOrderInstructionMediaUrl.run(args, auth('other', '+15550000000')),
+      (error) => error.code === 'permission-denied');
+    await assert.rejects(() => tailoring.getTailoringOrderInstructionMediaUrl.run(
+      {...args, storagePath: storagePath.replace('voice.m4a', 'other.m4a')}, auth('tailor-uid')),
+      (error) => error.code === 'permission-denied');
+  } finally {
+    await Promise.all([grant.delete(), offer.delete()]);
+  }
+});
+
+test('Admin and Helpdesk can authorize linked voice and video notes without granting outsiders access', async () => {
+  const id = orderId('staff-recording-access');
+  const prefix = `order_instruction_media/customer-owner/orders/${id}`;
+  const paths = [`${prefix}/voice.m4a`, `${prefix}/video.mp4`];
+  const actors = ['recording-admin', 'recording-support', 'recording-outsider'];
+  const grants = actors.map((uid) => db.doc(`order_note_access/${id}/actors/${uid}`));
+  try {
+    await seedOrder(id, {assignmentStatus: 'offered', instructionMedia: [
+      {kind: 'audio', storagePath: paths[0]}, {kind: 'video', storagePath: paths[1]},
+    ]});
+    await db.doc('config/admin').set({adminUids: [actors[0]]});
+    await db.doc('config/support').set({supportUids: [actors[1]]});
+    for (const uid of actors.slice(0, 2)) {
+      for (const storagePath of paths) {
+        assert.deepEqual(await tailoring.getTailoringOrderInstructionMediaUrl.run(
+          {orderId: id, storagePath, accessMode: 'storage'}, auth(uid)), {storagePath});
+      }
+      const grant = await db.doc(`order_note_access/${id}/actors/${uid}`).get();
+      assert.deepEqual(grant.get('paths'), paths);
+      assert.equal(grant.get('customerUid'), 'customer-owner');
+    }
+    await assert.rejects(() => tailoring.getTailoringOrderInstructionMediaUrl.run(
+      {orderId: id, storagePath: paths[0], accessMode: 'storage'}, auth(actors[2])),
+    (error) => error.code === 'permission-denied');
+    assert.equal((await grants[2].get()).exists, false);
+  } finally {
+    await Promise.all(grants.map((grant) => grant.delete()));
+  }
+});

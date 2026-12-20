@@ -35,3 +35,33 @@ Use a dedicated MSG91 account or subaccount for this workflow. Verification
 uses the phone number and OTP at the provider. Review provider isolation,
 abuse controls and authorization before production use. Client access to
 `otpPlanBChallenges` and `otpPlanBLimits` must be denied.
+
+
+## Private Android APK testing
+
+For multiple physical phones, use a release APK with Play Integrity. The debug
+APK uses per-installation App Check debug tokens. Do not publish debug tokens
+or disable App Check to distribute the app.
+
+1. Link the UAT Firebase project to Play Integrity in Play Console under
+   Release > App integrity. The operator needs project Owner access. See
+   https://firebase.google.com/docs/app-check/android/play-integrity-provider
+2. Build the private UAT APK with `flutter build apk --release --no-pub` from
+   the repository root. The default local signing key is for private UAT only.
+   Check its SHA-256 with `apksigner verify --print-certs` and register that
+   fingerprint for the UAT Android app in Firebase Project settings.
+3. From the repository root, run
+   `node otp-msg91-uat/configure-sideload-appcheck.cjs` to inspect settings.
+   After confirming this app is intended for private sideloading, run the same
+   command with `--apply` to require device integrity while allowing unrecognized
+   app versions. The helper uses the signed-in gcloud account and verifies the
+   expected certificate is registered before changing the UAT app.
+4. Install `build/app/outputs/flutter-apk/app-release.apk` on each supported
+   Android phone. Test with different real Indian mobile numbers. Phones must
+   meet Google's device integrity requirements. Verify SMS delivery and sign-in
+   on each device.
+
+The helper changes only the UAT app's App Check policy. It does not link the
+Play Integrity project or grant permissions. If Google Play distribution is
+also used for this app, review the policy with the project owner before applying
+it. Keep the signing key private.

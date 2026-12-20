@@ -3340,12 +3340,30 @@ async function getTailoringOrderInstructionMediaUrl(data, context) {
   }
   const order = orderSnapshot.data() || {};
   assertTailoringInstructionOrder(order, orderId);
-  await authorizeTailoringInstructionMediaActor(order, orderId, data, context);
+  const storageAccess = data && data.accessMode === "storage";
+  let actor;
+  if (storageAccess && tailoringOrderCustomerUid(order) !== context.auth.uid &&
+      !text(data.accountId) && !text(data.profileId)) {
+    actor = {role: await requireConfiguredRoutingAgent(context)};
+  } else {
+    actor = await authorizeTailoringInstructionMediaActor(order, orderId, data, context);
+  }
   const media = findTailoringOrderInstructionMedia(order, orderId, storagePath);
   if (!media) {
     throw new functions.https.HttpsError("permission-denied", "This recording is not linked to this order.");
   }
   const customerUid = tailoringOrderCustomerUid(order);
+  if (storageAccess) {
+    // The grant is bound to this Firebase identity and the order's linked files.
+    // Storage checks its short lifetime on every read.
+    const paths = (Array.isArray(order.instructionMedia) ? order.instructionMedia : [])
+      .map((item) => text(item && item.storagePath))
+      .filter((path) => findTailoringOrderInstructionMedia(order, orderId, path));
+    await db.doc(`order_note_access/${orderId}/actors/${context.auth.uid}`).set({
+      customerUid, paths, role: actor.role, expiresAt: admin.firestore.Timestamp.fromMillis(Date.now() + 60000),
+    });
+    return {storagePath};
+  }
   const file = getDefaultStorageBucket().file(storagePath);
   const [metadata] = await file.getMetadata().catch(() => [null]);
   if (!metadata || metadata.metadata?.customerUid !== customerUid ||
@@ -5996,7 +6014,13 @@ async function syncOrderInstructionMediaAccess(orderId) {
   }
 
   const order = orderSnapshot.data() || {};
-  if (!hasCoreTailoringMedia(order, orderId)) {
+  const fabricAssets = asMap(order.customerFabricAssets);
+  const hasFabric = Boolean(tailoringOrderCustomerUid(order) &&
+    (order.orderModuleType === "coreTailoring" || order.assignmentVersion === "v1") &&
+    (text(asMap(fabricAssets.fabricPhoto).storagePath) ||
+     text(asMap(fabricAssets.selectedPreview).storagePath) ||
+     (Array.isArray(fabricAssets.previews) && fabricAssets.previews.length)));
+  if (!hasCoreTailoringMedia(order, orderId) && !hasFabric) {
     await accessRef.delete().catch(() => {});
     return false;
   }
@@ -6016,9 +6040,34 @@ async function syncOrderInstructionMediaAccess(orderId) {
     };
   }
 
-  const tailorUid = tailorTarget
+  const tailorUid = hasCoreTailoringMedia(order, orderId) && tailorTarget
     ? await tailoringAuthUidForProfile(text(tailorTarget.accountId), text(tailorTarget.profileId))
     : "";
+  // Fabric access is bound to the approved account's verified phone.
+  // The offer expiry is enforced by Storage even if dispatch is delayed.
+  let fabricTailorAccountId = "";
+  let fabricTailorAccessUntil = null;
+  if (hasFabric && tailorTarget) {
+    const accountId = text(tailorTarget.accountId);
+    const profileId = text(tailorTarget.profileId);
+    const accountRef = db.collection("accounts").doc(accountId);
+    const [accountSnapshot, profileSnapshot] = await Promise.all([
+      accountRef.get(), accountRef.collection("profiles").doc(profileId).get(),
+    ]);
+    if (accountSnapshot.exists && text(accountSnapshot.get("mobileE164")) &&
+        profileSnapshot.exists && profileIsApprovedTailor(profileSnapshot.data())) {
+      if (state.status === "offered" && text(state.currentOfferId)) {
+        const offerSnapshot = await offerRefFor(accountId, profileId, text(state.currentOfferId)).get();
+        const offer = offerSnapshot.exists ? offerSnapshot.data() : null;
+        if (isCurrentTailoringOfferRecipient(order, state, offer, accountId, profileId)) {
+          fabricTailorAccountId = accountId;
+          fabricTailorAccessUntil = offer.expiresAt;
+        }
+      } else if (isAssignedTailoringMediaRecipient(order, accountId, profileId)) {
+        fabricTailorAccountId = accountId;
+      }
+    }
+  }
   const adminUids = adminConfig.get("adminUids");
   const supportUids = supportConfig.get("supportUids");
   const supportPhones = supportConfig.get("supportPhones");
@@ -6026,6 +6075,8 @@ async function syncOrderInstructionMediaAccess(orderId) {
     orderId,
     customerUid: tailoringOrderCustomerUid(order),
     tailorUid,
+    fabricTailorAccountId,
+    fabricTailorAccessUntil,
     adminUids: Array.isArray(adminUids) ? adminUids.filter((uid) => typeof uid === "string") : [],
     supportUids: Array.isArray(supportUids) ? supportUids.filter((uid) => typeof uid === "string") : [],
     supportPhones: Array.isArray(supportPhones) ? supportPhones.filter((phone) => typeof phone === "string") : [],
@@ -6086,7 +6137,7 @@ exports.onTailoringOrderMediaAccessChanged = functions.firestore
       const mediaOrder = (order) => order.orderModuleType === "coreTailoring" || order.assignmentVersion === "v1";
       if (!mediaOrder(before) && !mediaOrder(after)) return null;
       if (change.before.exists && change.after.exists && !changedAny(before, after, [
-        "instructionMedia", "customerId", "customerUid", "assignmentStatus", "assignedTailorAccountId",
+        "instructionMedia", "customerFabricAssets", "customerId", "customerUid", "assignmentStatus", "assignedTailorAccountId",
         "assignedTailorProfileId", "status",
       ])) return null;
       await syncOrderInstructionMediaAccess(context.params.orderId);
@@ -6098,7 +6149,7 @@ exports.onTailoringAssignmentMediaAccessChanged = functions.firestore
       const before = change.before.exists ? change.before.data() || {} : {};
       const after = change.after.exists ? change.after.data() || {} : {};
       if (change.before.exists && change.after.exists && !changedAny(before, after, [
-        "status", "activeCandidate", "assignedTailor", "customerUid",
+        "status", "activeCandidate", "currentOfferId", "assignedTailor", "customerUid",
       ])) return null;
       await syncOrderInstructionMediaAccess(context.params.orderId);
       return null;
@@ -6122,12 +6173,17 @@ exports.onTailorAvailabilityChanged = functions.firestore
     .onUpdate(async (change, context) => {
       const before = change.before.data() || {};
       const after = change.after.data() || {};
+      if (before.partnerType !== "tailor" && after.partnerType !== "tailor") return null;
+      const accountId = context.params.accountId;
+      const profileId = context.params.profileId;
+      if (changedAny(before, after, ["role", "partnerType", "status", "operationalStatus",
+          "activationStatus", "approvalStatus", "kycStatus"])) {
+        await syncOrderInstructionMediaAccessForTailor(accountId, profileId);
+      }
       if (after.role !== "partner" || after.partnerType !== "tailor" ||
           before.availabilityStatus === "available" || after.availabilityStatus !== "available") {
         return null;
       }
-      const accountId = context.params.accountId;
-      const profileId = context.params.profileId;
       const [mediaSync, assignmentResume] = await Promise.allSettled([
         syncOrderInstructionMediaAccessForTailor(accountId, profileId),
         resumeQueuedAssignments(),

@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'dart:typed_data';
 
 import 'package:cloud_functions/cloud_functions.dart';
@@ -8,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/order_sorting.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../widgets/orders/order_instruction_media_links.dart';
+import '../../widgets/orders/care_voice_note_link.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_workflow_stage_summary.dart';
 
@@ -99,9 +101,10 @@ class _HelpdeskOrderExplorerScreenState
       _error = null;
     });
     try {
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('listHelpdeskOrders')
-          .call(<String, dynamic>{'limit': 500});
+      final result = await WorkspaceCallable.call(
+        'listHelpdeskOrders',
+        <String, dynamic>{'limit': 500},
+      );
       final payload = Map<String, dynamic>.from(result.data as Map);
       final orders =
           (payload['orders'] as List<dynamic>? ?? const [])
@@ -817,105 +820,121 @@ class _HelpdeskOrderExplorerScreenState
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
-        SliverToBoxAdapter(child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-          child: TextField(
-            controller: _search,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.search),
-              hintText: 'Search order, customer or service',
-              filled: true,
-              fillColor: Colors.white,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: BorderSide.none,
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: TextField(
+                controller: _search,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search),
+                  hintText: 'Search order, customer or service',
+                  filled: true,
+                  fillColor: Colors.white,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
               ),
             ),
           ),
-        )),
-        SliverToBoxAdapter(child: SizedBox(
-          height: 52,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            scrollDirection: Axis.horizontal,
-            itemCount: _orderTypes.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final type = _orderTypes[index];
-              final count = _orderTypeCount(type.$1);
-              return ChoiceChip(
-                selected: _selectedOrderType == type.$1,
-                onSelected: (_) => setState(() {
-                  _selectedOrderType = type.$1;
-                  _selectedTailoringStage = 'all';
-                  _selectedServiceStage = 'all';
-                }),
-                label: Text('${type.$2} ($count)'),
-              );
-            },
-          ),
-        )),
-        if (_selectedOrderType == 'tailoring')
-          SliverToBoxAdapter(child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: PartnerWorkflowStageSummary(
-              title: 'Tailoring order progress',
-              stages: _tailoringStages(),
-              selectedStage: _selectedTailoringStage,
-              compact: true,
-              compactTileHeight: 60,
-              onStageSelected: (stage) => setState(() {
-                _selectedTailoringStage = stage;
-                _selectedStatusCategory = 'all';
-              }),
-            ),
-          )),
-        if (_selectedOrderType != 'all' && _selectedOrderType != 'tailoring')
-          SliverToBoxAdapter(child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: PartnerWorkflowStageSummary(
-              title: switch (_selectedOrderType) {
-                'garment_care' => 'Garment Care order progress',
-                'quick_care' => 'Quick Care order progress',
-                'measurements' => 'Measurement order progress',
-                _ => 'Other / brand order progress',
-              },
-              stages: _serviceStages(_selectedOrderType),
-              selectedStage: _selectedServiceStage,
-              compact: true,
-              compactTileHeight: 60,
-              onStageSelected: (stage) => setState(() {
-                _selectedServiceStage = stage;
-                _selectedTailoringStage = 'all';
-                _selectedStatusCategory = 'all';
-              }),
-            ),
-          )),
-        SliverToBoxAdapter(child: SizedBox(
-          height: 52,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            scrollDirection: Axis.horizontal,
-            itemCount: _statusCategories.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final category = _statusCategories[index];
-              return ChoiceChip(
-                selected: _selectedStatusCategory == category.$1,
-                onSelected: (_) => setState(() {
-                  _selectedStatusCategory = category.$1;
-                  _selectedTailoringStage = 'all';
-                  _selectedServiceStage = 'all';
-                }),
-                label: Text(
-                  '${category.$2} (${_statusCategoryCount(category.$1)})',
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: 52,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 4,
                 ),
-              );
-            },
+                scrollDirection: Axis.horizontal,
+                itemCount: _orderTypes.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final type = _orderTypes[index];
+                  final count = _orderTypeCount(type.$1);
+                  return ChoiceChip(
+                    selected: _selectedOrderType == type.$1,
+                    onSelected: (_) => setState(() {
+                      _selectedOrderType = type.$1;
+                      _selectedTailoringStage = 'all';
+                      _selectedServiceStage = 'all';
+                    }),
+                    label: Text('${type.$2} ($count)'),
+                  );
+                },
+              ),
+            ),
           ),
-        )),
-        _buildOrders(context),
+          if (_selectedOrderType == 'tailoring')
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: PartnerWorkflowStageSummary(
+                  title: 'Tailoring order progress',
+                  stages: _tailoringStages(),
+                  selectedStage: _selectedTailoringStage,
+                  compact: true,
+                  compactTileHeight: 60,
+                  onStageSelected: (stage) => setState(() {
+                    _selectedTailoringStage = stage;
+                    _selectedStatusCategory = 'all';
+                  }),
+                ),
+              ),
+            ),
+          if (_selectedOrderType != 'all' && _selectedOrderType != 'tailoring')
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: PartnerWorkflowStageSummary(
+                  title: switch (_selectedOrderType) {
+                    'garment_care' => 'Garment Care order progress',
+                    'quick_care' => 'Quick Care order progress',
+                    'measurements' => 'Measurement order progress',
+                    _ => 'Other / brand order progress',
+                  },
+                  stages: _serviceStages(_selectedOrderType),
+                  selectedStage: _selectedServiceStage,
+                  compact: true,
+                  compactTileHeight: 60,
+                  onStageSelected: (stage) => setState(() {
+                    _selectedServiceStage = stage;
+                    _selectedTailoringStage = 'all';
+                    _selectedStatusCategory = 'all';
+                  }),
+                ),
+              ),
+            ),
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: 52,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 4,
+                ),
+                scrollDirection: Axis.horizontal,
+                itemCount: _statusCategories.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final category = _statusCategories[index];
+                  return ChoiceChip(
+                    selected: _selectedStatusCategory == category.$1,
+                    onSelected: (_) => setState(() {
+                      _selectedStatusCategory = category.$1;
+                      _selectedTailoringStage = 'all';
+                      _selectedServiceStage = 'all';
+                    }),
+                    label: Text(
+                      '${category.$2} (${_statusCategoryCount(category.$1)})',
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          _buildOrders(context),
         ],
       ),
     ),
@@ -932,21 +951,21 @@ class _HelpdeskOrderExplorerScreenState
       return SliverFillRemaining(
         hasScrollBody: false,
         child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(_error!, textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: _loadOrders,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
-              ),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_error!, textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: _loadOrders,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+              ],
+            ),
           ),
-        ),
         ),
       );
     }
@@ -958,9 +977,9 @@ class _HelpdeskOrderExplorerScreenState
       );
     }
     return SliverPadding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-        sliver: SliverList(
-          delegate: SliverChildBuilderDelegate((context, index) {
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      sliver: SliverList(
+        delegate: SliverChildBuilderDelegate((context, index) {
           final order = orders[index];
           final type = _typeLabel(order['orderType']?.toString() ?? '');
           final id = order['orderId']?.toString() ?? '';
@@ -1098,9 +1117,9 @@ class _HelpdeskOrderExplorerScreenState
               },
             ),
           );
-          }, childCount: orders.length),
-        ),
-      );
+        }, childCount: orders.length),
+      ),
+    );
   }
 }
 
@@ -1125,9 +1144,10 @@ Future<void> showHelpdeskOrderDetails(
   required String orderType,
 }) async {
   try {
-    final result = await FirebaseFunctions.instance
-        .httpsCallable('getHelpdeskOrderDetails')
-        .call(<String, dynamic>{'orderId': orderId, 'orderType': orderType});
+    final result = await WorkspaceCallable.call(
+      'getHelpdeskOrderDetails',
+      <String, dynamic>{'orderId': orderId, 'orderType': orderType},
+    );
     final data = Map<String, dynamic>.from(result.data as Map);
     if (!context.mounted) return;
     await showModalBottomSheet<void>(
@@ -1181,9 +1201,10 @@ class _HelpdeskOrderDetailsSheetState
   Future<void> _assignQuickCarePartner() async {
     setState(() => _assigning = true);
     try {
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('getQuickCareAssignmentCandidates')
-          .call(<String, dynamic>{'orderId': widget.orderId});
+      final result = await WorkspaceCallable.call(
+        'getQuickCareAssignmentCandidates',
+        <String, dynamic>{'orderId': widget.orderId},
+      );
       final payload = Map<String, dynamic>.from(result.data as Map);
       final candidates = (payload['candidates'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -1275,14 +1296,12 @@ class _HelpdeskOrderDetailsSheetState
         if (confirmed != true || !mounted) return;
       }
       setState(() => _assigning = true);
-      await FirebaseFunctions.instance
-          .httpsCallable('assignQuickCarePartner')
-          .call(<String, dynamic>{
-            'orderId': widget.orderId,
-            'partnerAccountId': selected['accountId'],
-            'partnerProfileId': selected['profileId'],
-            'allowOverride': allowOverride,
-          });
+      await WorkspaceCallable.call('assignQuickCarePartner', <String, dynamic>{
+        'orderId': widget.orderId,
+        'partnerAccountId': selected['accountId'],
+        'partnerProfileId': selected['profileId'],
+        'allowOverride': allowOverride,
+      });
       if (!mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1335,9 +1354,10 @@ class _HelpdeskOrderDetailsSheetState
     if (confirmed != true || !mounted) return;
     setState(() => _cancelling = true);
     try {
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('cancelHelpdeskQuickCareOrder')
-          .call(<String, dynamic>{'orderId': widget.orderId});
+      final result = await WorkspaceCallable.call(
+        'cancelHelpdeskQuickCareOrder',
+        <String, dynamic>{'orderId': widget.orderId},
+      );
       final resultData = Map<String, dynamic>.from(result.data as Map);
       if (!mounted) return;
       final refundDue = (resultData['refundDue'] as num?)?.toDouble() ?? 0;
@@ -1442,13 +1462,14 @@ class _HelpdeskOrderDetailsSheetState
     setState(() => _reviewingCancellationFee = true);
     try {
       final amount = result['amount'] as double;
-      await FirebaseFunctions.instance
-          .httpsCallable('adjustOrderCancellationFee')
-          .call(<String, dynamic>{
-            'orderId': widget.orderId,
-            'adjustedFeeAmount': amount,
-            'reason': result['reason'],
-          });
+      await WorkspaceCallable.call(
+        'adjustOrderCancellationFee',
+        <String, dynamic>{
+          'orderId': widget.orderId,
+          'adjustedFeeAmount': amount,
+          'reason': result['reason'],
+        },
+      );
       if (!mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1528,9 +1549,10 @@ class _HelpdeskOrderDetailsSheetState
       final candidateCallable = inbound
           ? 'getAdminInboundPickupCandidates'
           : 'getAdminOutboundHandoverCandidates';
-      final candidatesResult = await FirebaseFunctions.instance
-          .httpsCallable(candidateCallable)
-          .call(<String, dynamic>{'orderId': widget.orderId});
+      final candidatesResult = await WorkspaceCallable.call(
+        candidateCallable,
+        <String, dynamic>{'orderId': widget.orderId},
+      );
       final payload = Map<String, dynamic>.from(candidatesResult.data as Map);
       final candidates = (payload['candidates'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -1557,14 +1579,12 @@ class _HelpdeskOrderDetailsSheetState
       final endpoint = inbound
           ? 'assignInboundPickupPartner'
           : 'assignAdminOutboundHandoverPartner';
-      await FirebaseFunctions.instance
-          .httpsCallable(endpoint)
-          .call(<String, dynamic>{
-            'orderId': widget.orderId,
-            'accountId': selected['accountId'],
-            'profileId': selected['profileId'],
-            'partnerType': selected['partnerType'],
-          });
+      await WorkspaceCallable.call(endpoint, <String, dynamic>{
+        'orderId': widget.orderId,
+        'accountId': selected['accountId'],
+        'profileId': selected['profileId'],
+        'partnerType': selected['partnerType'],
+      });
       if (!mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -3157,6 +3177,15 @@ class _GarmentCareOperationsTimeline extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final rows = _rows;
+    final seenNotes = <String>{};
+    final notes = serviceJobs
+        .where((job) {
+          final path = job['careAudioStoragePath']?.toString().trim() ?? '';
+          return path.isNotEmpty &&
+              (job['id']?.toString().isNotEmpty ?? false) &&
+              seenNotes.add(path);
+        })
+        .toList(growable: false);
     return Card(
       color: Colors.white,
       margin: const EdgeInsets.only(bottom: 8),
@@ -3176,6 +3205,17 @@ class _GarmentCareOperationsTimeline extends StatelessWidget {
                 ),
               ]
             : [
+                for (final job in notes)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 4,
+                    ),
+                    child: CareVoiceNoteLink(
+                      jobId: job['id'].toString(),
+                      storagePath: job['careAudioStoragePath'].toString(),
+                    ),
+                  ),
                 for (final row in rows)
                   ListTile(
                     dense: true,

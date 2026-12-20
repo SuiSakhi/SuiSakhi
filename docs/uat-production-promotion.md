@@ -1,0 +1,30 @@
+# UAT to production promotion
+
+Use the reviewed UAT commit as the source of the release. Record its commit SHA
+and the test results in the release record. UAT changes are committed and pushed
+to `origin/suisakhi-uat` after each completed task by default.
+
+## Before producing a production build
+
+1. Confirm the actual production Firebase project, app IDs, package name, signing
+   identity and service accounts. The current `suisakhi-prod` worktree points at
+   `suisakhitest` in its Firebase configuration. Treat it as unverified until the
+   production values are confirmed.
+2. Compare the production branch with the reviewed UAT commit. Promote shared
+   application code, backend handlers, security rules and regression tests while
+   preserving verified production configuration. Review differences in OTP,
+   payment, App Check, signing and service-account settings.
+3. Run Flutter and backend tests, the Firestore and Storage emulator suites, and
+   the callable deployment inventory for the intended project. Use
+   `node tools/regression/check_callable_deployment.mjs PROJECT_ID direct` when
+   the target uses direct callable endpoints. UAT uses the `gateway` mode described
+   in `docs/uat-workspace-regression-2026-12-19.md`.
+4. Complete signed-in device tests for the affected roles. For measurement,
+   accept both home and video requests, schedule the appointment and verify the
+   corresponding customer and Admin views. Verify access is denied to unrelated
+   accounts and retries do not duplicate events.
+5. Record the deployed backend revision and build number. Obtain the release
+   instruction before deploying production or publishing a store build.
+
+The inventory check verifies endpoint presence. Device tests are still needed
+for authentication, App Check, permissions and the complete workflow.

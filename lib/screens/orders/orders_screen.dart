@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -308,9 +309,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
           .toList();
       if (missingReferences.isNotEmpty) {
         try {
-          await FirebaseFunctions.instance
-              .httpsCallable('ensureCustomerOrderTrackingId')
-              .call(<String, dynamic>{'orderIds': missingReferences});
+          await WorkspaceCallable.call('ensureCustomerOrderTrackingId', <String, dynamic>{'orderIds': missingReferences});
           snap = await orderQuery.get();
         } catch (_) {
           // Continue to show the Firestore ID if reference migration is
@@ -352,9 +351,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
     );
     if (shouldDecline != true || !mounted) return;
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('declineAcceptedTailorOrder')
-          .call({'orderId': order.id});
+      await WorkspaceCallable.call('declineAcceptedTailorOrder', {'orderId': order.id});
       if (!mounted) return;
       await _refreshOrdersAndDrafts();
       if (!mounted) return;
@@ -3100,9 +3097,7 @@ class _OrderCard extends StatelessWidget {
     required bool approve,
   }) async {
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('respondQuickCareExtraCharge')
-          .call(<String, dynamic>{'orderId': order.id, 'approve': approve});
+      await WorkspaceCallable.call('respondQuickCareExtraCharge', <String, dynamic>{'orderId': order.id, 'approve': approve});
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -3132,9 +3127,7 @@ class _OrderCard extends StatelessWidget {
 
   Future<void> _submitQuickCareRating(BuildContext context, int rating) async {
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('submitQuickCareRating')
-          .call(<String, dynamic>{'orderId': order.id, 'rating': rating});
+      await WorkspaceCallable.call('submitQuickCareRating', <String, dynamic>{'orderId': order.id, 'rating': rating});
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(

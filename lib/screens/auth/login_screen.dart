@@ -13,6 +13,8 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/router_keys.dart';
 import '../../models/user_profile.dart';
+import '../../services/workspace_profile_destination.dart';
+import '../../services/workspace_profiles.dart';
 import '../profile/profile_selection_screen.dart';
 
 const bool _loginTimingEnabled =
@@ -45,6 +47,10 @@ String _formatMsg91Error(
       return 'Too many requests. Please wait before trying again.';
     case 'unauthenticated':
     case 'permission-denied':
+      if (kDebugMode && _useUatMsg91) {
+        return 'UAT device verification failed. Ask your tester administrator to '
+            'check this device’s Firebase App Check debug-token registration.';
+      }
       return 'Verification is unavailable for this app or account. Contact support.';
     default:
       return 'Could not reach the verification service. Check your connection and try again later.';
@@ -307,21 +313,25 @@ class _PhoneAuthFlowModel extends ChangeNotifier {
     return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
   }
 
-  void startRequestCooldown() {
+  void startRequestCooldown({int seconds = 300}) {
     if (_disposed) return;
     _requestCooldownTimer?.cancel();
-    requestCooldownSeconds = const Duration(minutes: 5).inSeconds;
+    requestCooldownSeconds = seconds.clamp(1, 86400);
+    final deadline = DateTime.now().add(
+      Duration(seconds: requestCooldownSeconds),
+    );
     _requestCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (_disposed) {
         timer.cancel();
         return;
       }
-      if (requestCooldownSeconds <= 1) {
+      final remaining = deadline.difference(DateTime.now()).inMilliseconds;
+      if (remaining <= 0) {
         requestCooldownSeconds = 0;
         timer.cancel();
         _requestCooldownTimer = null;
       } else {
-        requestCooldownSeconds--;
+        requestCooldownSeconds = (remaining / 1000).ceil();
       }
       notifyListeners();
     });
@@ -617,84 +627,6 @@ class _LoginScreenState extends State<LoginScreen> {
   // Approved Partner Business Profiles must open operational modules,
   // not Partner Application forms.
   // ==========================================================================
-  String _destinationForProfile(
-    Map<String, dynamic> profile, {
-    required String accountId,
-    bool returning = false,
-  }) {
-    final role = (profile['role'] ?? 'customer')
-        .toString()
-        .trim()
-        .toLowerCase();
-
-    final profileId =
-        (profile['profileId'] ?? profile['docId'] ?? profile['id'] ?? '')
-            .toString()
-            .trim();
-
-    final partnerType = (profile['partnerType'] ?? '').toString().trim();
-
-    // COMMON CUSTOMER FOUNDATION
-    if (role == 'customer') {
-      return '/home';
-    }
-
-    // Verified Helpdesk access is a selectable workspace on the signed-in
-    // person's account, alongside their ordinary Customer profile.
-    if (role == 'support') {
-      return '/support';
-    }
-
-    // ADMIN / OWNER
-    if (role == 'owner') {
-      return '/owner';
-    }
-
-    // LEGACY DIRECT TAILOR PROFILE
-    if (role == 'tailor') {
-      return '/tailor';
-    }
-
-    // LEGACY DIRECT DELIVERY PROFILE
-    if (role == 'delivery' || role == 'delivery_partner') {
-      return '/delivery/services';
-    }
-
-    // GENERIC PARTNER BUSINESS PROFILE
-    if (role == 'partner') {
-      switch (partnerType) {
-        case 'tailor':
-          return '/tailor'
-              '?accountId=${Uri.encodeQueryComponent(accountId.trim())}'
-              '&profileId=${Uri.encodeQueryComponent(profileId)}';
-
-        case 'deliveryPartner':
-          return '/delivery/services'
-              '?accountId=${Uri.encodeQueryComponent(accountId.trim())}'
-              '&profileId=${Uri.encodeQueryComponent(profileId)}';
-
-        case 'measurementPartner':
-          return '/partner/landing'
-              '?accountId=${Uri.encodeQueryComponent(accountId.trim())}'
-              '&profileId=${Uri.encodeQueryComponent(profileId)}'
-              '&category=${Uri.encodeQueryComponent(partnerType)}';
-
-        case 'designer':
-          return '/partner/designer/catalogue'
-              '?accountId=${Uri.encodeQueryComponent(accountId.trim())}'
-              '&profileId=${Uri.encodeQueryComponent(profileId)}';
-
-        default:
-          return '/partner/landing'
-              '?accountId=${Uri.encodeQueryComponent(accountId.trim())}'
-              '&profileId=${Uri.encodeQueryComponent(profileId)}'
-              '&category=${Uri.encodeQueryComponent(partnerType)}';
-      }
-    }
-
-    return returning ? '/home' : '/onboarding';
-  }
-
   Future<void> _goToPostLoginRoute(
     BuildContext navCtx,
     User user,
@@ -757,7 +689,10 @@ class _LoginScreenState extends State<LoginScreen> {
     bool returning = AppState.instance.hasCompletedSetup;
     final existing = AppState.instance.profile;
 
-    if (configRole == UserRole.support) {
+    if (configRole == UserRole.owner) {
+      // Admin is a workspace on the customer account.
+      finalRole = UserRole.customer;
+    } else if (configRole == UserRole.support) {
       // Helpdesk is an additional workspace. Keep the account's user profile
       // as Customer so customer services and order ownership remain intact.
       finalRole = existing?.role == UserRole.support
@@ -890,13 +825,21 @@ class _LoginScreenState extends State<LoginScreen> {
           _logLoginTiming('post_login.account_id_lookup.done', timer);
 
           _logLoginTiming('post_login.active_profiles_lookup.start', timer);
-          final profiles = accountId != null && accountId.isNotEmpty
+          var profiles = accountId != null && accountId.isNotEmpty
               ? await AppState.instance.fetchActiveProfilesForAccount(accountId)
               : <Map<String, dynamic>>[];
           _logLoginTiming(
             'post_login.active_profiles_lookup.done count=${profiles.length}',
             timer,
           );
+
+          if (configRole == UserRole.owner) {
+            profiles = workspaceProfiles(
+              activeProfiles: profiles,
+              isAdmin: await AppState.instance.isConfiguredAdmin(),
+              customerName: AppState.instance.displayName,
+            );
+          }
 
           if (configRole == UserRole.support) {
             if (!profiles.any(
@@ -961,6 +904,16 @@ class _LoginScreenState extends State<LoginScreen> {
             _logLoginTiming('post_login.profile_selection.wait.done', timer);
 
             if (selectedProfile != null) {
+              if (selectedProfile['isSyntheticAdminProfile'] == true) {
+                if (!await AppState.instance.isConfiguredAdmin()) {
+                  throw StateError('Admin access could not be verified.');
+                }
+                _phoneAuthModel.setLoading(false);
+                if (navCtx.mounted) {
+                  await _goToPostLoginRoute(navCtx, user, '/owner');
+                }
+                return;
+              }
               if (selectedProfile['isSyntheticHelpdeskProfile'] == true) {
                 _phoneAuthModel.setLoading(false);
                 if (navCtx.mounted) {
@@ -997,7 +950,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   await _goToPostLoginRoute(
                     navCtx,
                     user,
-                    _destinationForProfile(
+                    workspaceProfileDestination(
                       selectedProfile,
                       accountId: accountId,
                       returning: returning,
@@ -1043,7 +996,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 await _goToPostLoginRoute(
                   navCtx,
                   user,
-                  _destinationForProfile(
+                  workspaceProfileDestination(
                     onlyProfile,
                     accountId: accountId,
                     returning: returning,
@@ -1198,7 +1151,11 @@ class _LoginScreenState extends State<LoginScreen> {
         if (e.code == 'resource-exhausted' ||
             e.code == 'unavailable' ||
             e.code == 'deadline-exceeded') {
-          _phoneAuthModel.startRequestCooldown();
+          final details = e.details;
+          final retry = details is Map ? details['retryAfterSeconds'] : null;
+          _phoneAuthModel.startRequestCooldown(
+            seconds: retry is num && retry.isFinite ? retry.ceil() : 300,
+          );
         }
         _phoneAuthModel.setFailed(_formatMsg91Error(e));
       } catch (_) {

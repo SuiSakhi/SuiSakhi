@@ -695,8 +695,9 @@ function createCatalogueAiFunctions({ functions, admin }) {
         throw new functions.https.HttpsError("invalid-argument", "Fabric sample image must be smaller than 5 MB.");
       }
       await consumeFabricPreviewAllowance(context.auth.uid);
+      // Generate at most two views at once and preserve the published order.
       const previews = [];
-      for (const view of views) {
+      const generateView = async (view) => {
         const path = view.originalAsset && view.originalAsset.storagePath;
         const [designBuffer] = await bucket.file(path).download();
         const generated = await generateImage({
@@ -723,7 +724,10 @@ function createCatalogueAiFunctions({ functions, admin }) {
           .resize({ width: 1100, height: 1400, fit: "inside", withoutEnlargement: true })
           .jpeg({ quality: 82, mozjpeg: true })
           .toBuffer();
-        previews.push({ viewType: view.viewType, imageBase64: compressed.toString("base64"), mimeType: "image/jpeg" });
+        return { viewType: view.viewType, imageBase64: compressed.toString("base64"), mimeType: "image/jpeg" };
+      };
+      for (let index = 0; index < views.length; index += 2) {
+        previews.push(...await Promise.all(views.slice(index, index + 2).map(generateView)));
       }
       return {
         previews,

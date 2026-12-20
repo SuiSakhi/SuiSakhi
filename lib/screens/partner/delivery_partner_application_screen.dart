@@ -17,6 +17,7 @@ import '../../widgets/address/address_form_section.dart';
 import '../../widgets/capability/capability_multi_selector.dart';
 import '../../widgets/partner/partner_application_lifecycle_section.dart';
 import '../../widgets/partner/partner_basic_details_section.dart';
+import '../../widgets/partner/service_area_pincode_field.dart';
 import '../../widgets/partner/partner_reapply_dialog.dart';
 import '../../widgets/schedule/operating_schedule_field.dart';
 
@@ -197,16 +198,9 @@ class _DeliveryApplicationScreenState extends State<DeliveryApplicationScreen> {
   }
 
   int? _int(TextEditingController c) => int.tryParse(c.text.trim());
-  List<String> _csv(String value) => value
-      .split(',')
-      .map((e) => e.trim())
-      .where((e) => e.isNotEmpty)
-      .toSet()
-      .toList(growable: false);
-
   DeliveryPartnerDetails _details() => DeliveryPartnerDetails(
     capabilitySelection: _capabilities,
-    serviceArea: _serviceArea.text,
+    serviceArea: parseServiceAreaPincodes(_serviceArea.text).join(', '),
     teamSize: _int(_teamSize),
     normalDailyCapacity: _int(_normalCapacity),
     peakDailyCapacity: _int(_peakCapacity),
@@ -226,7 +220,7 @@ class _DeliveryApplicationScreenState extends State<DeliveryApplicationScreen> {
     placeId: _address.placeId,
     latitude: _address.latitude,
     longitude: _address.longitude,
-    serviceAreaPincodes: _csv(_serviceArea.text),
+    serviceAreaPincodes: parseServiceAreaPincodes(_serviceArea.text),
     operatingDays: _schedule.normalizedOperatingDays,
     openingTime: OperatingSchedule.normalizedTimeOrNull(_schedule.openingTime),
     closingTime: OperatingSchedule.normalizedTimeOrNull(_schedule.closingTime),
@@ -490,7 +484,14 @@ class _DeliveryApplicationScreenState extends State<DeliveryApplicationScreen> {
                   onChanged: (value) => _address = value,
                 ),
                 const SizedBox(height: 14),
-                _field('Service-area pincodes', _serviceArea),
+                ServiceAreaPincodeField(
+                  controller: _serviceArea,
+                  readOnly: !_editable,
+                  anyDescription:
+                      'Choose ANY if you can serve every supported delivery location.',
+                  emptyDescription:
+                      'If left blank, matching uses your business PIN where available.',
+                ),
               ],
             ),
             const SizedBox(height: 14),

@@ -1,5 +1,5 @@
+import 'workspace_callable.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/prd_catalog.dart';
@@ -18,9 +18,7 @@ class OrderService {
   /// deployed yet; the UI can still identify it by its Firestore ID.
   static Future<void> _ensureOrderTrackingId(String orderId) async {
     try {
-      await FirebaseFunctions.instance
-          .httpsCallable('ensureCustomerOrderTrackingId')
-          .call(<String, dynamic>{'orderId': orderId});
+      await WorkspaceCallable.call('ensureCustomerOrderTrackingId', <String, dynamic>{'orderId': orderId});
     } catch (_) {
       // Keep order placement successful if reference allocation is temporarily
       // unavailable. Helpdesk can still locate the order by its document ID.

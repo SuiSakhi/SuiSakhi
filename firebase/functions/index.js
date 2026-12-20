@@ -12,7 +12,7 @@ const functions = require("firebase-functions");
 const { onCall: onCallV2, HttpsError: HttpsErrorV2 } = require("firebase-functions/v2/https");
 const admin = require("firebase-admin");
 
-if (!admin.apps.length) {
+if (!admin.apps.some((app) => app && app.name === "[DEFAULT]")) {
   admin.initializeApp();
 }
 
@@ -87,6 +87,37 @@ exports.selectCatalogueViewCandidate =
   catalogueAiFunctions.selectCatalogueViewCandidate;
 exports.generateCatalogueFabricPreviews =
   catalogueAiFunctions.generateCatalogueFabricPreviews;
+
+// UAT uses a separately deployed, App Check protected callable while the
+// original endpoint remains available to existing clients.
+exports.generateCatalogueFabricPreviewsV2 = onCallV2(
+  {
+    region: "us-central1",
+    timeoutSeconds: 540,
+    memory: "1GiB",
+    concurrency: 1,
+    enforceAppCheck: true,
+    invoker: "private",
+    preserveExternalChanges: true,
+    serviceAccount: "fabric-preview-uat@suisakhi-uat.iam.gserviceaccount.com",
+  },
+  async (request) => {
+    try {
+      return await catalogueAiFunctions.generateCatalogueFabricPreviews.run(
+        request.data, { auth: request.auth, app: request.app },
+      );
+    } catch (error) {
+      if (error instanceof functions.https.HttpsError) {
+        throw new HttpsErrorV2(error.code, error.message, error.details);
+      }
+      functions.logger.error("Fabric preview failed", {
+        code: String(error.code || "unknown"),
+        status: error.response?.status || null,
+      });
+      throw new HttpsErrorV2("unavailable", "Fabric preview is temporarily unavailable. Please try again.");
+    }
+  },
+);
 
 exports.processCatalogueViewOriginal = createCatalogueStorageTrigger({
   functions,
@@ -648,3 +679,7 @@ exports.assignTailorOutboundHandoverPartner = orderAssignment.assignTailorOutbou
 exports.updateTailorRoutingPriority = orderAssignment.updateTailorRoutingPriority;
 exports.sendAdminTailorOrderOffer = orderAssignment.sendAdminTailorOrderOffer;
 exports.sweepOrderAssignmentDeadlines = orderAssignment.sweepOrderAssignmentDeadlines;
+
+// UAT workspace endpoint retains the original handlers and their role checks.
+exports.workspaceOperationsV2 = require("./workspace_operations")
+    .createWorkspaceOperations(() => module.exports);

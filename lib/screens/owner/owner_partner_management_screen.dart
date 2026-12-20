@@ -1,3 +1,4 @@
+import '../../services/workspace_callable.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -53,9 +54,7 @@ class _OwnerPartnerManagementScreenState
         );
       }
       await user.getIdToken(true);
-      final response = await FirebaseFunctions.instance
-          .httpsCallable('listHelpdeskOrders')
-          .call(<String, dynamic>{'action': 'getAdminPartnerManagement'});
+      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'action': 'getAdminPartnerManagement'});
       final payload = Map<String, dynamic>.from(response.data as Map);
       final partners = (payload['partners'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -331,9 +330,7 @@ class _OwnerPartnerManagementScreenState
       throw StateError('Your sign-in has expired. Sign in again and retry.');
     }
     await user.getIdToken(true);
-    final response = await FirebaseFunctions.instance
-        .httpsCallable('listHelpdeskOrders')
-        .call(<String, dynamic>{
+    final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{
           'action': 'updateFashionStorePartnerSettings',
           'accountId': partner['accountId'],
           'profileId': partner['profileId'],

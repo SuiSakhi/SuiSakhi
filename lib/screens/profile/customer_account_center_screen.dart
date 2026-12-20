@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/app_state.dart';
+import 'workspace_profile_switcher.dart';
 
 class CustomerAccountCenterScreen extends StatefulWidget {
   const CustomerAccountCenterScreen({super.key});
@@ -51,6 +52,7 @@ class _CustomerAccountCenterScreenState
           _ProfileHeader(displayName: displayName, phone: phone),
           const SizedBox(height: 20),
 
+          const WorkspaceProfileSwitcher(),
           _SectionTitle(title: 'My Profile'),
           _MenuItem(
             icon: Icons.person_outline,

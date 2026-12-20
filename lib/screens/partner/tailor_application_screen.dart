@@ -15,6 +15,7 @@ import '../../services/partner_service.dart';
 import '../../widgets/address/address_form_section.dart';
 import '../../widgets/capability/capability_multi_selector.dart';
 import '../../widgets/partner/partner_basic_details_section.dart';
+import '../../widgets/partner/service_area_pincode_field.dart';
 import '../../widgets/partner/partner_application_lifecycle_section.dart';
 import '../../widgets/partner/partner_reapply_dialog.dart';
 import '../../widgets/schedule/operating_schedule_field.dart';
@@ -397,7 +398,7 @@ class _TailorApplicationScreenState extends State<TailorApplicationScreen> {
 
   PartnerWorkshopDetails _buildWorkshopDetails() {
     final existingDetails = _application?.workshopDetails;
-    final serviceAreaPincodes = _commaSeparatedValues(
+    final serviceAreaPincodes = parseServiceAreaPincodes(
       _serviceAreaPincodesController.text,
     );
 
@@ -418,7 +419,8 @@ class _TailorApplicationScreenState extends State<TailorApplicationScreen> {
       longitude: _businessAddress.longitude ?? existingDetails?.longitude,
 
       serviceAreaPincodes: serviceAreaPincodes,
-      serviceCoverageMode: serviceAreaPincodes.isEmpty
+      serviceCoverageMode:
+          serviceAreaPincodes.isEmpty || serviceAreaPincodes.contains('ANY')
           ? 'citywide'
           : 'pincodes',
       operatingDays: _operatingSchedule.normalizedOperatingDays,
@@ -712,21 +714,13 @@ class _TailorApplicationScreenState extends State<TailorApplicationScreen> {
           ),
           const SizedBox(height: 14),
 
-          TextFormField(
+          ServiceAreaPincodeField(
             controller: _serviceAreaPincodesController,
             readOnly: !_isEditable,
-            keyboardType: TextInputType.text,
-            decoration: InputDecoration(
-              labelText: 'Service-area pincodes',
-              hintText: _businessAddress.cityName?.trim().isNotEmpty == true
-                  ? 'ANY in ${_businessAddress.cityName}, or 411001, 411002'
-                  : 'Enter pincodes to limit service coverage',
-              prefixIcon: Icon(Icons.route_outlined),
-              border: OutlineInputBorder(),
-              helperText: _businessAddress.cityName?.trim().isNotEmpty == true
-                  ? 'Leave blank for ANY within ${_businessAddress.cityName}. Enter one or more pincodes to replace citywide coverage.'
-                  : 'Select a business city first. Leave blank for ANY within that city, or enter service-area pincodes.',
-            ),
+            anyDescription:
+                'Choose ANY if you can serve every PIN in your business city and state.',
+            emptyDescription:
+                'Example: For Pune, ANY covers matching Pune addresses. Leave blank for the same citywide coverage.',
           ),
           const SizedBox(height: 18),
 

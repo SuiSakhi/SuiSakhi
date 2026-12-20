@@ -1,9 +1,9 @@
 const crypto = require("node:crypto");
 
 class FlowError extends Error {
-  constructor(code, message) { super(message); this.code = code; }
+  constructor(code, message, details) { super(message); this.code = code; this.details = details; }
 }
-const fail = (code, message) => { throw new FlowError(code, message); };
+const fail = (code, message, details) => { throw new FlowError(code, message, details); };
 const SECOND = 1000;
 const COOLDOWN = 180 * SECOND;
 const LIFETIME = 300 * SECOND;
@@ -48,13 +48,21 @@ function createFlow({ db, auth, provider, secret, now = Date.now }) {
     const c = challenges.doc(id);
     await db.runTransaction(async tx => {
       const [ps, is, gs] = await Promise.all([tx.get(p), tx.get(i), tx.get(g)]);
-      const pd = data(ps), pc = windowCount(pd, time, WINDOW);
+      const pd = data(ps);
       const ic = windowCount(data(is), time, IP_WINDOW);
       const gd = data(gs);
-      if (pd.next > time || pc.count >= 5 || ic.count >= 15 || (gd.count || 0) >= 100)
-        fail("resource-exhausted", "Request limit reached. Please wait before trying again.");
-      tx.set(p, { count: pc.count + 1, until: pc.until, next: time + COOLDOWN,
-        latest: id, expiresMs: pc.until });
+      const dayEnd = Date.parse(day + "T00:00:00Z") + 86400000;
+      const blockedUntil = Math.max(
+        pd.next > time ? pd.next : 0,
+        ic.count >= 15 ? ic.until : 0,
+        (gd.count || 0) >= 100 ? dayEnd : 0
+      );
+      if (blockedUntil > time)
+        fail("resource-exhausted", "Request limit reached. Please wait before trying again.",
+          { retryAfterSeconds: Math.ceil((blockedUntil - time) / SECOND) });
+      // UAT permits repeated successful testing. Retain the per-phone resend
+      // cooldown and shared IP/day limits to protect SMS delivery and spend.
+      tx.set(p, { next: time + COOLDOWN, latest: id, expiresMs: time + WINDOW });
       tx.set(i, { count: ic.count + 1, until: ic.until, expiresMs: ic.until });
       tx.set(g, { count: (gd.count || 0) + 1, expiresMs: time + 2 * 86400000 });
       tx.set(c, { phoneHash, encryptedPhone: encrypt(phone), status: "pending",
@@ -103,9 +111,11 @@ function createFlow({ db, auth, provider, secret, now = Date.now }) {
         fail("failed-precondition", "Code expired or unavailable.");
       const ps = await tx.get(limits.doc("p_" + d.phoneHash));
       if (data(ps).latest !== id) fail("failed-precondition", "Request a new code.");
-      tx.set(c, { ...d, lock: null, lockUntil: null,
-        status: valid === true ? "consumed" : d.attempts >= 5 ? "locked" : "sent",
-        encryptedPhone: valid === true || d.attempts >= 5 ? null : d.encryptedPhone });
+      // A provider outage is not an invalid code attempt.
+      const attempts = valid === null ? Math.max(0, d.attempts - 1) : d.attempts;
+      tx.set(c, { ...d, attempts, lock: null, lockUntil: null,
+        status: valid === true ? "consumed" : attempts >= 5 ? "locked" : "sent",
+        encryptedPhone: valid === true || attempts >= 5 ? null : d.encryptedPhone });
     });
     if (valid === null) fail("unavailable", "Verification unavailable. Try again later.");
     if (!valid) fail("invalid-argument", "Code is invalid or expired.");
