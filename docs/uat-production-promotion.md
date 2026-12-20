@@ -69,3 +69,17 @@ The preview displays order totals and explicitly identifies itself as unissued.
 Before issuing statutory invoices, confirm the seller, taxable price basis,
 place of supply, invoice numbering, and issuance workflow with the CA. Verify
 tax treatment for other services and interstate orders independently.
+
+## UAT order photo previews
+
+The UAT-only `uat-order-photos` codebase serves handwritten measurement
+and pickup material previews. It validates Firebase Auth, App Check, the exact
+linked order photo, and the assigned account or configured staff identity.
+The Android viewer requires build 11 or later.
+
+The function was created in UAT, but its Cloud Run invoker setting requires
+approval. Until the mobile callable is reachable, requests return HTTP 403.
+The proposed setting makes only this service publicly reachable at the
+transport layer. Firebase Auth and App Check remain enforced in the function.
+Verify both photo buttons on an assigned Tailor account and denial for an
+unrelated account after approval. No production deployment is configured.

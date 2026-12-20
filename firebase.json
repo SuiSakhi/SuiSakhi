@@ -16,6 +16,11 @@
         "firebase-debug.log",
         "firebase-debug.*.log"
       ]
+    },
+    {
+      "source": "firebase/photo_functions",
+      "codebase": "uat-order-photos",
+      "ignore": ["node_modules", ".git", "test", "*.log"]
     }
   ],
   "flutter": {
