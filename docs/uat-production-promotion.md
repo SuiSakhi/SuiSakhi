@@ -118,3 +118,20 @@ certificate. The deployed UAT Firestore rules match this source. No gateway
 requests were found at the reported screenshot time. Retest bulk submission and
 Garment Care on a device and capture the support code if either fails. The
 live cause remains unconfirmed until that retest.
+
+## Bulk quotations and optional Garment Care prices
+
+Verify a customer can submit a bulk request, see its reference in My Orders,
+and reopen the same request after an uncertain submission. In Admin Support
+Tickets, prepare and share a quotation with dress, event, billing address,
+quantity, unit price, platform fee, GST type and rate, place of supply and SAC.
+Check the customer sees and accepts the latest revision. Admin then sets the
+estimated delivery date, marks delivery and issues the final invoice. Verify
+unrelated accounts cannot accept or edit the request. Confirm supplier details,
+invoice numbering, SAC, tax treatment and the taxable platform fee with the CA
+before production issuance.
+
+Publish a Garment Care rate card with Antiseptic / Antibacterial Wash blank.
+Verify other configured services remain available and the hygiene option is
+hidden. Configure its price and verify the optional wash is included in the
+estimate and partner quote. Check partial prices are rejected.

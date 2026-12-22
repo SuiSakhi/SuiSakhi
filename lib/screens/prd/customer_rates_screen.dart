@@ -230,35 +230,32 @@ class _CustomerRatesScreenState extends State<CustomerRatesScreen> {
     }
     return Column(
       children: [
-        for (final group in GarmentCareServiceGroup.values) ...[
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 4),
-              child: Text(group.label, style: AppTextStyles.titleMedium),
+        for (final group in GarmentCareServiceGroup.values)
+          if ((GarmentCareServiceCatalog.serviceIdsByGroup[group.code] ??
+                  const <String>[])
+              .any(_garmentCareRates.containsKey)) ...[
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 4),
+                child: Text(group.label, style: AppTextStyles.titleMedium),
+              ),
             ),
-          ),
-          for (final id
-              in GarmentCareServiceCatalog.serviceIdsByGroup[group.code] ??
-                  const <String>[]) ...[
-            if (_garmentCareRates.containsKey(id))
-              _rateRow(
-                GarmentCareServiceCatalog.labelFor(id),
-                '₹${_garmentCareRates[id]!.toStringAsFixed(0)} / item',
-              )
-            else if ((_itemRates[id] ?? const {}).isEmpty)
-              _rateRow(
-                GarmentCareServiceCatalog.labelFor(id),
-                'Price after review',
-                note: 'The Partner will confirm an estimate before starting.',
-              ),
-            for (final entry in (_itemRates[id] ?? const {}).entries)
-              _rateRow(
-                '  ${GarmentCareCatalogMetadata.itemLabel(group.code, entry.key, serviceId: id)}',
-                '₹${entry.value.toStringAsFixed(0)} / item',
-              ),
+            for (final id
+                in GarmentCareServiceCatalog.serviceIdsByGroup[group.code] ??
+                    const <String>[]) ...[
+              if (_garmentCareRates.containsKey(id))
+                _rateRow(
+                  GarmentCareServiceCatalog.labelFor(id),
+                  '₹${_garmentCareRates[id]!.toStringAsFixed(0)} / item',
+                ),
+              for (final entry in (_itemRates[id] ?? const {}).entries)
+                _rateRow(
+                  '  ${GarmentCareCatalogMetadata.itemLabel(group.code, entry.key, serviceId: id)}',
+                  '₹${entry.value.toStringAsFixed(0)} / item',
+                ),
+            ],
           ],
-        ],
       ],
     );
   }

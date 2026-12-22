@@ -5,7 +5,6 @@ import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -1275,10 +1274,17 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
         if (step['groupCode'] != groupCode) continue;
         final serviceId = step['serviceId']?.toString() ?? '';
         final itemTypeCode = item['itemTypeCode']?.toString() ?? 'other';
-        final rate =
+        var rate =
             _customerItemRates[serviceId]?[itemTypeCode] ??
             _customerRates[serviceId] ??
             0;
+        if (item['hygieneWashRequested'] == true &&
+            _hygieneCompatibleServices.contains(serviceId)) {
+          rate +=
+              _customerItemRates['antibacterial_wash']?[itemTypeCode] ??
+              _customerRates['antibacterial_wash'] ??
+              0;
+        }
         subtotal += rate * quantity;
         if (_pricingModelVersion < 2) {
           tax += ((rate * _taxPercent / 100) * 100).round() / 100 * quantity;
@@ -2703,7 +2709,9 @@ class _GarmentCareGroupSelectionScreenState
   Widget build(BuildContext context) {
     final serviceId = _serviceId;
     final canAddHygiene =
-        serviceId != null && _hygieneCompatibleServices.contains(serviceId);
+        serviceId != null &&
+        _hygieneCompatibleServices.contains(serviceId) &&
+        widget.customerRates.containsKey('antibacterial_wash');
     return GarmentCareTheme(
       child: Scaffold(
         backgroundColor: GarmentCareColors.background,
@@ -2774,25 +2782,26 @@ class _GarmentCareGroupSelectionScreenState
               mainAxisSpacing: 10,
               children: [
                 for (final id in _serviceIds)
-                  _CareServiceOptionCard(
-                    serviceId: id,
-                    title: _serviceTitle(id),
-                    description: _serviceDescription(id),
-                    rateLabel: _startingRateFor(id) == null
-                        ? 'Price after review'
-                        : '${widget.customerRates[id] == null ? 'From ' : ''}${_money(_startingRateFor(id)!)} / item',
-                    selected: _serviceId == id,
-                    onTap: () => setState(() {
-                      _serviceId = id;
-                      if (!_hygieneCompatibleServices.contains(id)) {
-                        _includeHygieneWash = false;
-                      }
-                      if (!_itemTypes.containsKey(_itemTypeCode)) {
-                        _itemTypeCode = 'other';
-                        _displayName.clear();
-                      }
-                    }),
-                  ),
+                  if (widget.customerRates.containsKey(id))
+                    _CareServiceOptionCard(
+                      serviceId: id,
+                      title: _serviceTitle(id),
+                      description: _serviceDescription(id),
+                      rateLabel: _startingRateFor(id) == null
+                          ? 'Price after review'
+                          : '${widget.customerRates[id] == null ? 'From ' : ''}${_money(_startingRateFor(id)!)} / item',
+                      selected: _serviceId == id,
+                      onTap: () => setState(() {
+                        _serviceId = id;
+                        if (!_hygieneCompatibleServices.contains(id)) {
+                          _includeHygieneWash = false;
+                        }
+                        if (!_itemTypes.containsKey(_itemTypeCode)) {
+                          _itemTypeCode = 'other';
+                          _displayName.clear();
+                        }
+                      }),
+                    ),
               ],
             ),
             if (serviceId != null) ...[
@@ -2880,8 +2889,10 @@ class _GarmentCareGroupSelectionScreenState
                             () => _includeHygieneWash = value ?? false,
                           ),
                         ),
-                        const Expanded(
-                          child: Text('Add hygiene wash, if suitable'),
+                        Expanded(
+                          child: Text(
+                            'Add antiseptic / antibacterial wash · ₹${_rateFor('antibacterial_wash')!.toStringAsFixed(0)} / item',
+                          ),
                         ),
                       ],
                     ),

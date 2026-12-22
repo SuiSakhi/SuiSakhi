@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import 'helpdesk_order_explorer_screen.dart';
+import '../../widgets/orders/bulk_quotation.dart';
 
 class OwnerSupportInboxScreen extends StatefulWidget {
   const OwnerSupportInboxScreen({super.key});
@@ -87,7 +88,10 @@ class _OwnerSupportInboxScreenState extends State<OwnerSupportInboxScreen> {
     _ordersRequestActive = true;
     if (!_ordersLoaded && mounted) setState(() => _ordersLoading = true);
     try {
-      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'limit': 500});
+      final response = await WorkspaceCallable.call(
+        'listHelpdeskOrders',
+        <String, dynamic>{'limit': 500},
+      );
       final payload = Map<String, dynamic>.from(response.data as Map);
       final orders = (payload['orders'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -730,12 +734,12 @@ class _EditSupportTicketSheetState extends State<_EditSupportTicketSheet> {
       // Refresh the existing Firebase session; this does not request a phone OTP.
       await user.getIdToken(true);
       await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{
-            'action': 'updateHelpdeskTicket',
-            'ticketId': widget.ticketId,
-            'status': _status,
-            'assignedTeam': _assignedTeam,
-            'response': _responseController.text.trim(),
-          });
+        'action': 'updateHelpdeskTicket',
+        'ticketId': widget.ticketId,
+        'status': _status,
+        'assignedTeam': _assignedTeam,
+        'response': _responseController.text.trim(),
+      });
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
       if (!mounted) return;
@@ -823,6 +827,12 @@ class _EditSupportTicketSheetState extends State<_EditSupportTicketSheet> {
                     ],
                     const SizedBox(height: 14),
                     SelectableText(widget.data['message']?.toString() ?? ''),
+                    if (widget.data['requestType'] == 'bulk_order')
+                      BulkQuotationCard(
+                        ticketId: widget.ticketId,
+                        data: widget.data,
+                        admin: true,
+                      ),
                     if (_customerComments.isNotEmpty) ...[
                       const SizedBox(height: 16),
                       const Text(

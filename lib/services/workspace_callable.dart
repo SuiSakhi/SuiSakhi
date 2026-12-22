@@ -35,6 +35,7 @@ class WorkspaceCallable {
     'confirmGarmentCareCustomerDelivery',
     'confirmTailorProductionTask',
     'createCustomerSupportTicket',
+    'createBulkOrderRequest',
     'createGarmentCareOrder',
     'declineAcceptedTailorOrder',
     'deletePartnerGarmentCareCompletionTemplate',
@@ -73,6 +74,7 @@ class WorkspaceCallable {
     'getTailoringOrderInstructionMediaUrl',
     'listHelpdeskOrders',
     'lookupGarmentCareOrderTag',
+    'manageBulkQuotation',
     'publishGarmentCareCompletionTemplates',
     'publishGarmentCareInspectionTemplates',
     'publishGarmentCarePricingVersion',
@@ -86,6 +88,7 @@ class WorkspaceCallable {
     'resolveOrderWarrantyIssue',
     'resolveTailorWarrantyIssue',
     'respondQuickCareExtraCharge',
+    'respondToBulkQuotation',
     'respondToGarmentCareConsent',
     'respondToGarmentCareDeliveryAssignment',
     'respondToGarmentCareItemRevision',
@@ -123,12 +126,17 @@ class WorkspaceCallable {
     final functions = FirebaseFunctions.instance;
     if (Firebase.app().options.projectId == 'suisakhi-uat' &&
         _operations.contains(name)) {
-      return functions.httpsCallable('workspaceOperationsV2', options: HttpsCallableOptions(
-        timeout: const Duration(seconds: 180),
-      )).call<dynamic>({
-        'operation': name,
-        'payload': data ?? <String, dynamic>{},
-      });
+      return functions
+          .httpsCallable(
+            'workspaceOperationsV2',
+            options: HttpsCallableOptions(
+              timeout: const Duration(seconds: 180),
+            ),
+          )
+          .call<dynamic>({
+            'operation': name,
+            'payload': data ?? <String, dynamic>{},
+          });
     }
     return functions.httpsCallable(name).call<dynamic>(data);
   }

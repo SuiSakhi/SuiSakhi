@@ -681,5 +681,9 @@ exports.sendAdminTailorOrderOffer = orderAssignment.sendAdminTailorOrderOffer;
 exports.sweepOrderAssignmentDeadlines = orderAssignment.sweepOrderAssignmentDeadlines;
 
 // UAT workspace endpoint retains the original handlers and their role checks.
+const bulkOrders = require("./bulk_orders");
+exports.createBulkOrderRequest = bulkOrders.createBulkOrderRequest;
+exports.manageBulkQuotation = bulkOrders.manageBulkQuotation;
+exports.respondToBulkQuotation = bulkOrders.respondToBulkQuotation;
 exports.workspaceOperationsV2 = require("./workspace_operations")
     .createWorkspaceOperations(() => module.exports);

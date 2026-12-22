@@ -706,6 +706,25 @@ function makeGarmentCareOrderNumber(pincode, sequence) {
 function roundCareMoney(value) {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
+function configuredCareRate(policy, serviceId, itemTypeCode, hygieneRequested) {
+  const base = (policy.serviceRates || {})[serviceId];
+  if (!base) fail("failed-precondition", `No active estimate is configured for ${SERVICES[serviceId]}.`);
+  const rate = ((policy.itemTypeRates || {})[serviceId] || {})[itemTypeCode] || base;
+  if (!hygieneRequested || !HYGIENE_TREATMENT_SERVICE_IDS.has(serviceId)) return rate;
+  const washBase = (policy.serviceRates || {}).antibacterial_wash;
+  if (!washBase) fail("failed-precondition", "Antibacterial wash is currently unavailable. Remove it and retry.");
+  const wash = ((policy.itemTypeRates || {}).antibacterial_wash || {})[itemTypeCode] || washBase;
+  for (const value of [rate.customerAmount, rate.partnerAmount, wash.customerAmount, wash.partnerAmount]) {
+    if (value == null || value === "" || !Number.isFinite(Number(value)) || Number(value) < 0) {
+      fail("failed-precondition", "The selected service price is incomplete.");
+    }
+  }
+  return {
+    customerAmount: roundCareMoney(Number(rate.customerAmount) + Number(wash.customerAmount)),
+    partnerAmount: roundCareMoney(Number(rate.partnerAmount) + Number(wash.partnerAmount)),
+  };
+}
+
 function careRateBreakdown(policy, rate, additionalServiceFee = 0) {
   const customerAmount = Number(rate && rate.customerAmount);
   const partnerAmount = Number(rate && rate.partnerAmount);
@@ -1389,8 +1408,13 @@ exports.publishGarmentCarePricingVersion = functions.https.onCall(async (data, c
     fail("invalid-argument", "Provide valid service rates, percentages, fixed fees and logistics amount.");
   }
   const serviceRates = {};
-  for (const serviceId of REQUIRED_SERVICE_IDS) {
+  for (const serviceId of Object.keys(inputRates)) {
+    if (!REQUIRED_SERVICE_IDS.includes(serviceId)) fail("invalid-argument", "Unknown service rate.");
     const rate = inputRates[serviceId] || {};
+    if (rate.customerAmount == null || rate.partnerAmount == null ||
+        rate.customerAmount === "" || rate.partnerAmount === "") {
+      fail("invalid-argument", `Complete both prices for ${SERVICES[serviceId]}, or omit the service.`);
+    }
     const customerAmount = Number(rate.customerAmount);
     const partnerAmount = Number(rate.partnerAmount);
     const minimumCustomerAmount = roundCareMoney(partnerAmount *
@@ -1402,9 +1426,10 @@ exports.publishGarmentCarePricingVersion = functions.https.onCall(async (data, c
     }
     serviceRates[serviceId] = { customerAmount, partnerAmount, pricingUnit: "per_item" };
   }
+  if (!Object.keys(serviceRates).length) fail("invalid-argument", "Configure at least one service price.");
   const itemTypeRates = {};
   for (const [serviceId, overrides] of Object.entries(inputItemTypeRates)) {
-    if (!REQUIRED_SERVICE_IDS.includes(serviceId) || !overrides || typeof overrides !== "object") {
+    if (!serviceRates[serviceId] || !overrides || typeof overrides !== "object") {
       fail("invalid-argument", "Garment-type rates must belong to a configured service.");
     }
     itemTypeRates[serviceId] = {};
@@ -1947,17 +1972,21 @@ exports.getCustomerGarmentCarePricing = functions.https.onCall(async (_data, con
   const policy = version.data() || {};
   const rates = {};
   for (const serviceId of REQUIRED_SERVICE_IDS) {
-    const rate = (policy.serviceRates || {})[serviceId] || {};
+    const rate = (policy.serviceRates || {})[serviceId];
+    if (!rate || rate.customerAmount == null || rate.customerAmount === "") continue;
     const customerAmount = Number(rate.customerAmount);
     if (!Number.isFinite(customerAmount) || customerAmount < 0) {
-      fail("failed-precondition", "The active Garment Care rate card is incomplete.");
+      continue;
     }
     rates[serviceId] = { customerAmount, pricingUnit: "per_item" };
   }
   const itemTypeRates = {};
   for (const [serviceId, overrides] of Object.entries(policy.itemTypeRates || {})) {
+    if (!rates[serviceId]) continue;
     itemTypeRates[serviceId] = {};
     for (const [itemTypeCode, rate] of Object.entries(overrides || {})) {
+      if (!rate || rate.customerAmount == null || rate.customerAmount === "" ||
+          !Number.isFinite(Number(rate.customerAmount)) || Number(rate.customerAmount) < 0) continue;
       itemTypeRates[serviceId][itemTypeCode] = {
         customerAmount: Number(rate.customerAmount) || 0,
         pricingUnit: "per_item",
@@ -2246,10 +2275,14 @@ exports.createGarmentCareOrder = functions.https.onCall(async (data, context) =>
         deliveryGroup.itemIds.push(itemId);
         deliveryGroup.jobIds.push(jobId);
         deliveryGroup.serviceIds.add(step.serviceId);
-        const rate = ((pricingPolicy.itemTypeRates || {})[step.serviceId] || {})[line.itemTypeCode] ||
-          (pricingPolicy.serviceRates || {})[step.serviceId] || {};
+        if (!(pricingPolicy.serviceRates || {})[step.serviceId]) {
+          fail("failed-precondition", `No active estimate is configured for ${SERVICES[step.serviceId]}.`);
+        }
+        const rate = configuredCareRate(pricingPolicy, step.serviceId, line.itemTypeCode,
+          line.hygieneWashRequested);
         const customerRate = Number(rate.customerAmount);
-        if (!Number.isFinite(customerRate) || customerRate < 0) {
+        if (rate.customerAmount == null || rate.customerAmount === "" ||
+            !Number.isFinite(customerRate) || customerRate < 0) {
           fail("failed-precondition", `No active estimate is configured for ${SERVICES[step.serviceId]}.`);
         }
         const pricingParts = careRateBreakdown(pricingPolicy, rate);
@@ -3899,25 +3932,21 @@ exports.respondToGarmentCareItemRevision = functions.https.onCall(async (data, c
         const pricing = versionId ? await tx.get(db.collection("garment_care_pricing_versions").doc(versionId)) : null;
         if (!pricing || !pricing.exists) fail("failed-precondition", "The order pricing version is unavailable.");
         const pricingData = pricing.data() || {};
-        const itemRate = ((pricingData.itemTypeRates || {})[replacement] || {})[itemType];
-        const baseRate = (pricingData.serviceRates || {})[replacement];
-        const customerAmount = Number(itemRate && itemRate.customerAmount != null ? itemRate.customerAmount : baseRate && baseRate.customerAmount);
-        if (!Number.isFinite(customerAmount)) fail("failed-precondition", "No active estimate is configured for that replacement service.");
+        configuredCareRate(pricingData, replacement, itemType, job.get("hygieneWashRequested"));
         const groupJobs = await tx.get(db.collection("garment_care_service_jobs")
           .where("orderId", "==", job.get("orderId")).where("deliveryGroupId", "==", job.get("deliveryGroupId")));
         if (groupJobs.docs.some((candidate) => candidate.id !== job.id &&
             candidate.get("status") !== "cancelled" && candidate.get("serviceId") === replacement)) {
           fail("invalid-argument", "This service is already included in the garment's care plan.");
         }
-        const rates = pricingData.serviceRates || {};
-        const itemRates = pricingData.itemTypeRates || {};
         const configuredRates = groupJobs.docs
           .filter((candidate) => candidate.get("status") !== "cancelled")
           .map((candidate) => {
             const serviceId = candidate.id === job.id ? replacement : candidate.get("serviceId");
             const candidateType = candidate.get("itemTypeCode") || "other";
-            const rate = itemRates[serviceId] && itemRates[serviceId][candidateType] || rates[serviceId] || {};
-            if (!Number.isFinite(Number(rate.customerAmount)) || Number(rate.customerAmount) < 0) {
+            const rate = configuredCareRate(pricingData, serviceId, candidateType,
+              candidate.get("hygieneWashRequested"));
+            if (rate.customerAmount == null || !Number.isFinite(Number(rate.customerAmount)) || Number(rate.customerAmount) < 0) {
               fail("failed-precondition", `No active estimate is configured for ${SERVICES[serviceId] || "this service"}.`);
             }
             return rate;
@@ -3952,7 +3981,9 @@ exports.respondToGarmentCareItemRevision = functions.https.onCall(async (data, c
         }
       }
       tx.update(jobRef, {
-        ...(decision === "change" ? { serviceId: replacement, serviceName: SERVICES[replacement] } : {}),
+        ...(decision === "change" ? { serviceId: replacement, serviceName: SERVICES[replacement],
+          hygieneWashRequested: job.get("hygieneWashRequested") === true &&
+            HYGIENE_TREATMENT_SERVICE_IDS.has(replacement) } : {}),
         status: "queued", dispatchEligible: true,
         acceptedAt: admin.firestore.FieldValue.delete(),
         inspectionStartedAt: admin.firestore.FieldValue.delete(),
@@ -4617,8 +4648,8 @@ exports.submitGarmentCareInspectionQuote = functions.runWith({ timeoutSeconds: 1
       : null;
     if (!version || !version.exists) fail("failed-precondition", "The order's approved pricing version is unavailable.");
     const policy = version.data() || {};
-    const configuredRate = ((policy.itemTypeRates || {})[job.serviceId] || {})[job.itemTypeCode] ||
-      (policy.serviceRates || {})[job.serviceId] || {};
+    const configuredRate = configuredCareRate(policy, job.serviceId, job.itemTypeCode,
+      job.hygieneWashRequested);
     const baseServiceAmount = Number(configuredRate.customerAmount);
     const basePartnerAmount = Number(configuredRate.partnerAmount);
     const taxPercent = Number(policy.taxPercent);
