@@ -12,6 +12,7 @@ if (!admin.apps.length) admin.initializeApp({projectId: 'demo-suisakhi-rules'});
 const db = admin.firestore();
 const handlers = require('./bulk_orders.js');
 const care = require('./garment_care.js');
+const helpdesk = require('./helpdesk.js');
 const uid = 'bulk-test-' + randomUUID();
 const auth = {auth: {uid, token: {}}};
 const staff = {auth: {uid: uid + '-admin', token: {}}};
@@ -20,6 +21,7 @@ const adminRef = db.doc('config/admin');
 let previousAdmin;
 let previousSequence;
 let ticketId;
+let rentalId;
 const sequenceRef = db.doc('config/bulkInvoiceSequence');
 const pricingRef = db.doc('config/garmentCarePricing');
 let previousPricing;
@@ -32,6 +34,7 @@ before(async () => {
 
 after(async () => {
   if (ticketId) await db.doc('support_tickets/' + ticketId).delete();
+  if (rentalId) await db.doc('support_tickets/' + rentalId).delete();
   if (previousAdmin?.exists) await adminRef.set(previousAdmin.data());
   else await adminRef.delete();
   if (previousSequence?.exists) await sequenceRef.set(previousSequence.data());
@@ -87,4 +90,35 @@ test('bulk request, quotation, acceptance, delivery and invoice retain one refer
   assert.equal(ticket.bulkStage, 'invoiced');
   assert.equal(ticket.bulkInvoice.quote.total, 5355);
   assert.ok(ticket.bulkInvoice.invoiceNumber);
+});
+
+
+test('rental requests support the same quote and invoice workflow with admin payment requests', async () => {
+  ({ticketId: rentalId} = await helpdesk.createCustomerSupportTicket.run({
+    category: 'Other', subject: 'Dress rental', message: 'Request a dress for an event.',
+    customerName: 'Test', requestType: 'dress_rental',
+    requestDetails: {eventType: 'Wedding', outfitCount: 2, address: 'Pune'},
+  }, auth));
+  const quote = {dressType: 'Rental dress', eventName: 'Wedding', address: 'Pune',
+    placeOfSupply: 'Maharashtra', sac: '9988', quantity: 2, unitPrice: 500,
+    platformFee: 100, gstPercent: 5, gstMode: 'intra_state'};
+  await assert.rejects(handlers.manageBulkQuotation.run({ticketId: rentalId, action: 'request_payment'}, staff),
+    {code: 'failed-precondition'});
+  await handlers.manageBulkQuotation.run({ticketId: rentalId, action: 'share', quote}, staff);
+  await assert.rejects(handlers.respondToBulkQuotation.run({ticketId: rentalId, revision: 1}, stranger),
+    {code: 'permission-denied'});
+  await handlers.respondToBulkQuotation.run({ticketId: rentalId, revision: 1}, auth);
+  await handlers.manageBulkQuotation.run({ticketId: rentalId, action: 'prepare', estimatedDate: '2027-02-01'}, staff);
+  await handlers.manageBulkQuotation.run({ticketId: rentalId, action: 'deliver'}, staff);
+  await handlers.manageBulkQuotation.run({ticketId: rentalId, action: 'invoice'}, staff);
+  await assert.rejects(handlers.manageBulkQuotation.run({ticketId: rentalId, action: 'request_payment',
+    paymentUrl: 'https://example.test/pay'}, auth), {code: 'permission-denied'});
+  await assert.rejects(handlers.manageBulkQuotation.run({ticketId: rentalId, action: 'request_payment',
+    paymentUrl: 'http://example.test/pay'}, staff), {code: 'invalid-argument'});
+  await handlers.manageBulkQuotation.run({ticketId: rentalId, action: 'request_payment',
+    paymentUrl: 'https://example.test/pay'}, staff);
+  const ticket = (await db.doc('support_tickets/' + rentalId).get()).data();
+  assert.match(ticket.bulkInvoice.invoiceNumber, /^SS-RENTAL-/);
+  assert.equal(ticket.specialPaymentUrl, 'https://example.test/pay');
+  assert.ok(ticket.specialPaymentRequestedAt);
 });

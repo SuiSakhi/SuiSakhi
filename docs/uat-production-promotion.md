@@ -158,3 +158,17 @@ After deploying the UAT care scheduler, run
 The UAT scheduler uses the authenticated Cloud Run URL and matching OIDC
 audience. The Firebase deployment can reset the target. Keep the service
 private and retain the UAT service account's invoker permission.
+
+## Special Order Management
+
+Open Admin → Orders & Routing → Special Order Management. Search by reference,
+customer or event and filter by type or stage. Share a quotation, have the
+customer accept it, set the estimated delivery date, mark delivery and issue
+the final invoice. Use Request payment to send an HTTPS payment link or a
+message asking the customer to contact support. Payment collection remains
+external and the request does not mark an invoice paid.
+
+Verify the customer can see the quotation, invoice and payment request in My
+Orders → Special Orders. Check rental and bulk requests with separate customer
+and Admin accounts. Garment Care custody sections appear only while matching
+tasks exist; verify actionable cards and load errors remain visible.

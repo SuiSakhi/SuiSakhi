@@ -4623,6 +4623,18 @@ class GarmentCareCustodyScreen extends StatelessWidget {
   final String focusSubOrderNumber;
   final String focusShipmentId;
 
+  String get _description => paymentPendingOnly
+      ? 'Review each completed garment sub-order awaiting customer payment. Delivery becomes available after its invoice is paid.'
+      : deliveryPartnerOnly
+      ? 'Accept or decline assigned returns, confirm garment handover, start customer delivery and verify the Customer PIN.'
+      : readyDeliveryOnly
+      ? 'These paid garment sub-orders are ready to hand over to the Customer.'
+      : focusOrderId.isNotEmpty
+      ? 'Review the payment or delivery task for this garment sub-order.'
+      : pickupOnly
+      ? 'Review the garments in each pickup request. Accept the garments you can safely handle, or reject them with a reason.'
+      : 'Review each pickup, Partner transfer or Customer delivery here. Customer delivery is available only after every final invoice is paid.';
+
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: GarmentCareColors.background,
@@ -4644,19 +4656,6 @@ class GarmentCareCustodyScreen extends StatelessWidget {
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Text(
-          paymentPendingOnly
-              ? 'Review each completed garment sub-order awaiting customer payment. Delivery becomes available after its invoice is paid.'
-              : deliveryPartnerOnly
-              ? 'Accept or decline assigned returns, confirm garment handover, start customer delivery and verify the Customer PIN.'
-              : readyDeliveryOnly
-              ? 'These paid garment sub-orders are ready to hand over to the Customer.'
-              : focusOrderId.isNotEmpty
-              ? 'Review the payment or delivery task for this garment sub-order.'
-              : pickupOnly
-              ? 'Review the garments in each pickup request. Accept the garments you can safely handle, or reject them with a reason.'
-              : 'Review each pickup, Partner transfer or Customer delivery here. Customer delivery is available only after every final invoice is paid.',
-        ),
         if (focusOrderNumber.isNotEmpty || focusSubOrderNumber.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(
@@ -4668,9 +4667,9 @@ class GarmentCareCustodyScreen extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ],
-        const SizedBox(height: 12),
         if (deliveryPartnerOnly)
           _ShipmentStreamSection(
+            description: _description,
             title: 'Today’s Garment Care deliveries',
             stream: GarmentCareService.deliveryPartnerShipments(
               accountId: accountId,
@@ -4705,8 +4704,8 @@ class GarmentCareCustodyScreen extends StatelessWidget {
             focusShipmentId: focusShipmentId,
           ),
         if (!deliveryPartnerOnly && !pickupOnly) ...[
-          const SizedBox(height: 16),
           _ShipmentStreamSection(
+            description: _description,
             title: paymentPendingOnly
                 ? 'Garment sub-orders awaiting customer payment'
                 : readyDeliveryOnly
@@ -4764,6 +4763,7 @@ class GarmentCareDeliveryWorkSection extends StatelessWidget {
 class _ShipmentStreamSection extends StatelessWidget {
   const _ShipmentStreamSection({
     required this.title,
+    this.description,
     required this.stream,
     required this.accountId,
     required this.profileId,
@@ -4781,6 +4781,7 @@ class _ShipmentStreamSection extends StatelessWidget {
   });
 
   final String title;
+  final String? description;
   final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
   final String accountId;
   final String profileId;
@@ -4797,146 +4798,123 @@ class _ShipmentStreamSection extends StatelessWidget {
   final String focusShipmentId;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(title, style: Theme.of(context).textTheme.titleMedium),
-      const SizedBox(height: 8),
-      StreamBuilder(
-        stream: stream,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Text(
-              'Could not load shipments. ${_careLoadError(snapshot.error)}',
-            );
-          }
-          if (!snapshot.hasData) return const LinearProgressIndicator();
-          final shipments = snapshot.data!.docs
-              .where((shipment) {
-                final record = shipment.data();
-                if (focusOrderId.isNotEmpty &&
-                    record['orderId']?.toString() != focusOrderId) {
-                  return false;
-                }
-                if (focusDeliveryGroupId.isNotEmpty &&
-                    record['deliveryGroupId']?.toString() !=
-                        focusDeliveryGroupId) {
-                  return false;
-                }
-                if (focusShipmentId.isNotEmpty &&
-                    shipment.id != focusShipmentId) {
-                  return false;
-                }
-                if (deliveryPartnerOnly) {
-                  return record['shipmentType'] == 'customer_return' &&
-                      record['deliveryPartnerType'] == 'deliveryPartner' &&
-                      record['deliveryPartnerAccountId'] == accountId &&
-                      record['deliveryPartnerProfileId'] == profileId &&
-                      ['planned', 'inTransit'].contains(record['status']);
-                }
-                if (incoming) {
-                  return (!pickupOnly ||
-                          record['shipmentType'] == 'customer_pickup') &&
-                      _isPartnerIncomingHandover(record);
-                }
-                return paymentPendingOnly
-                    ? _isPartnerPaymentPending(record)
-                    : readyDeliveryOnly
-                    ? _isPartnerReadyDelivery(record)
-                    : customerDeliveryOnly
-                    ? _isPartnerCustomerDeliveryPinTask(record)
-                    : _isPartnerOutgoingAction(record);
-              })
-              .toList(growable: false);
-          if (shipments.isEmpty) {
-            final pickupWasReceived =
-                incoming &&
-                snapshot.data!.docs.any((shipment) {
-                  final record = shipment.data();
-                  return record['shipmentType'] == 'customer_pickup' &&
-                      record['status'] == 'delivered';
-                });
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  focusOrderNumber.isNotEmpty
-                      ? 'No payment or handover task is ready for Order $focusOrderNumber${focusSubOrderNumber.isEmpty ? '' : ' · Sub-order $focusSubOrderNumber'}. If this garment’s services are complete, refresh shortly; otherwise continue the remaining service step.'
-                      : paymentPendingOnly
-                      ? 'No garment sub-orders are waiting for customer payment right now.'
-                      : readyDeliveryOnly
-                      ? 'No paid garment sub-orders are ready for delivery right now.'
-                      : pickupOnly
-                      ? 'No pickup requests need action right now.'
-                      : deliveryPartnerOnly
-                      ? 'No Garment Care delivery assignments need action right now.'
-                      : pickupWasReceived
-                      ? 'Pickup is confirmed. Any service work assigned to this shop is ready in Today’s Work.'
-                      : incoming
-                      ? 'No incoming handover needs confirmation.'
-                      : 'No outgoing handover needs confirmation.',
-                ),
-                if (pickupWasReceived && !pickupOnly)
-                  TextButton.icon(
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    label: const Text('Back to Today’s Work'),
-                  ),
-              ],
-            );
-          }
-          final grouped =
-              <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
-          for (final shipment in shipments) {
+  Widget build(BuildContext context) => StreamBuilder(
+    stream: stream,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return Text(
+          'Could not load shipments. ${_careLoadError(snapshot.error)}',
+        );
+      }
+      if (!snapshot.hasData) return const LinearProgressIndicator();
+      final shipments = snapshot.data!.docs
+          .where((shipment) {
             final record = shipment.data();
-            final otherPartner = incoming
-                ? record['fromPartnerAccountId']?.toString() ?? ''
-                : record['toPartnerAccountId']?.toString() ?? '';
-            final key = [
-              record['orderNumber'] ?? record['orderId'] ?? '',
-              record['shipmentType'] ?? '',
-              record['status'] ?? '',
-              record['deliveryMode'] ?? '',
-              otherPartner,
-            ].join('|');
-            grouped
-                .putIfAbsent(
-                  key,
-                  () => <QueryDocumentSnapshot<Map<String, dynamic>>>[],
-                )
-                .add(shipment);
-          }
-          return Column(
-            children: [
-              for (final transferGroup in grouped.values)
-                if (transferGroup.length == 1)
-                  _CustodyShipmentCard(
-                    key: ValueKey(
-                      '${incoming ? 'in' : 'out'}_${transferGroup.first.id}',
-                    ),
-                    shipmentId: transferGroup.first.id,
-                    data: transferGroup.first.data(),
-                    accountId: accountId,
-                    profileId: profileId,
-                    incoming: incoming,
-                    deliveryPartnerOnly: deliveryPartnerOnly,
-                  )
-                else
-                  _GroupedCustodyTransferCard(
-                    key: ValueKey(
-                      '${incoming ? 'in' : 'out'}_${transferGroup.first.id}_group',
-                    ),
-                    shipments: transferGroup,
-                    accountId: accountId,
-                    profileId: profileId,
-                    incoming: incoming,
-                    deliveryPartnerOnly: deliveryPartnerOnly,
-                  ),
-            ],
+            if (focusOrderId.isNotEmpty &&
+                record['orderId']?.toString() != focusOrderId) {
+              return false;
+            }
+            if (focusDeliveryGroupId.isNotEmpty &&
+                record['deliveryGroupId']?.toString() != focusDeliveryGroupId) {
+              return false;
+            }
+            if (focusShipmentId.isNotEmpty && shipment.id != focusShipmentId) {
+              return false;
+            }
+            if (deliveryPartnerOnly) {
+              return record['shipmentType'] == 'customer_return' &&
+                  record['deliveryPartnerType'] == 'deliveryPartner' &&
+                  record['deliveryPartnerAccountId'] == accountId &&
+                  record['deliveryPartnerProfileId'] == profileId &&
+                  ['planned', 'inTransit'].contains(record['status']);
+            }
+            if (incoming) {
+              return (!pickupOnly ||
+                      record['shipmentType'] == 'customer_pickup') &&
+                  _isPartnerIncomingHandover(record);
+            }
+            return paymentPendingOnly
+                ? _isPartnerPaymentPending(record)
+                : readyDeliveryOnly
+                ? _isPartnerReadyDelivery(record)
+                : customerDeliveryOnly
+                ? _isPartnerCustomerDeliveryPinTask(record)
+                : _isPartnerOutgoingAction(record);
+          })
+          .toList(growable: false);
+      if (shipments.isEmpty) {
+        final pickupWasReceived =
+            incoming &&
+            !pickupOnly &&
+            snapshot.data!.docs.any(
+              (shipment) =>
+                  shipment.data()['shipmentType'] == 'customer_pickup' &&
+                  shipment.data()['status'] == 'delivered',
+            );
+        if (pickupWasReceived) {
+          return TextButton.icon(
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: const Icon(Icons.arrow_back_rounded),
+            label: const Text('Back to Today’s Work'),
           );
-        },
-      ),
-    ],
+        }
+        return const SizedBox.shrink();
+      }
+      final grouped =
+          <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
+      for (final shipment in shipments) {
+        final record = shipment.data();
+        final otherPartner = incoming
+            ? record['fromPartnerAccountId']?.toString() ?? ''
+            : record['toPartnerAccountId']?.toString() ?? '';
+        final key = [
+          record['orderNumber'] ?? record['orderId'] ?? '',
+          record['shipmentType'] ?? '',
+          record['status'] ?? '',
+          record['deliveryMode'] ?? '',
+          otherPartner,
+        ].join('|');
+        grouped
+            .putIfAbsent(
+              key,
+              () => <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+            )
+            .add(shipment);
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 12),
+          Text(title, style: Theme.of(context).textTheme.titleMedium),
+          if (description != null) Text(description!),
+          const SizedBox(height: 8),
+          for (final transferGroup in grouped.values)
+            if (transferGroup.length == 1)
+              _CustodyShipmentCard(
+                key: ValueKey(
+                  '${incoming ? 'in' : 'out'}_${transferGroup.first.id}',
+                ),
+                shipmentId: transferGroup.first.id,
+                data: transferGroup.first.data(),
+                accountId: accountId,
+                profileId: profileId,
+                incoming: incoming,
+                deliveryPartnerOnly: deliveryPartnerOnly,
+              )
+            else
+              _GroupedCustodyTransferCard(
+                key: ValueKey(
+                  '${incoming ? 'in' : 'out'}_${transferGroup.first.id}_group',
+                ),
+                shipments: transferGroup,
+                accountId: accountId,
+                profileId: profileId,
+                incoming: incoming,
+                deliveryPartnerOnly: deliveryPartnerOnly,
+              ),
+        ],
+      );
+    },
   );
 }
 

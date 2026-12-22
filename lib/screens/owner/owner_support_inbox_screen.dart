@@ -153,6 +153,11 @@ class _OwnerSupportInboxScreenState extends State<OwnerSupportInboxScreen> {
       ),
       actions: [
         IconButton(
+          tooltip: 'Special Order Management',
+          onPressed: () => context.push('/owner/special-orders'),
+          icon: const Icon(Icons.event_note_outlined),
+        ),
+        IconButton(
           tooltip: 'Track all customer orders',
           onPressed: () => context.push('/support/orders'),
           icon: const Icon(Icons.receipt_long_outlined),
@@ -828,7 +833,11 @@ class _EditSupportTicketSheetState extends State<_EditSupportTicketSheet> {
                     ],
                     const SizedBox(height: 14),
                     SelectableText(widget.data['message']?.toString() ?? ''),
-                    if (widget.data['requestType'] == 'bulk_order')
+                    if (const {
+                      'bulk_order',
+                      'special_order',
+                      'dress_rental',
+                    }.contains(widget.data['requestType']))
                       BulkQuotationCard(
                         ticketId: widget.ticketId,
                         data: widget.data,

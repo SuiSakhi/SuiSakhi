@@ -83,10 +83,12 @@ class BulkQuotationCard extends StatefulWidget {
     required this.ticketId,
     required this.data,
     this.admin = false,
+    this.closeOnSave = true,
   });
   final String ticketId;
   final Map<String, dynamic> data;
   final bool admin;
+  final bool closeOnSave;
 
   @override
   State<BulkQuotationCard> createState() => _BulkQuotationCardState();
@@ -109,7 +111,7 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
         'ticketId': widget.ticketId,
         ...payload,
       });
-      if (mounted && widget.admin) {
+      if (mounted && widget.admin && widget.closeOnSave) {
         Navigator.of(context).pop();
       }
     } catch (error) {
@@ -145,7 +147,11 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
           text: _value(
             existing[key] ??
                 switch (key) {
-                  'dressType' => request['packageType'],
+                  'dressType' =>
+                    request['packageType'] ??
+                        (widget.data['requestType'] == 'dress_rental'
+                            ? 'Dress rental'
+                            : null),
                   'eventName' =>
                     request['eventDetails'] ?? request['eventType'],
                   'address' => request['address'],
@@ -286,6 +292,22 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
     });
   }
 
+  Future<void> _requestPayment() async {
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => _PaymentRequestDialog(
+        url: _value(widget.data['specialPaymentUrl']),
+        message: _value(widget.data['specialPaymentMessage']),
+      ),
+    );
+    if (result != null && mounted) {
+      await _call('manageBulkQuotation', {
+        'action': 'request_payment',
+        ...result,
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final quote = _map(widget.data['bulkQuote']);
@@ -306,7 +328,13 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
               _stageLabels[stage] ?? stage,
               style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17),
             ),
-            SelectableText('Bulk request no. ${widget.ticketId}'),
+            SelectableText(
+              '${widget.data['requestType'] == 'dress_rental'
+                  ? 'Rental'
+                  : widget.data['requestType'] == 'special_order'
+                  ? 'Special'
+                  : 'Bulk'} request no. ${widget.ticketId}',
+            ),
             if (quote.isEmpty) ...[
               line('Event', request['eventDetails'] ?? request['eventType']),
               line('Package', request['packageType']),
@@ -363,6 +391,8 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
               line('Estimated delivery', widget.data['bulkEstimatedDate']),
             if (_error != null)
               Text(_error!, style: const TextStyle(color: Colors.red)),
+            if (_value(widget.data['specialPaymentMessage']).isNotEmpty)
+              line('Payment request', widget.data['specialPaymentMessage']),
             if (_busy) const LinearProgressIndicator(),
             if (!_busy &&
                 widget.admin &&
@@ -392,6 +422,12 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
                     _call('manageBulkQuotation', {'action': 'invoice'}),
                 child: const Text('Issue final invoice'),
               ),
+            if (!_busy && widget.admin && stage == 'invoiced')
+              TextButton.icon(
+                onPressed: _requestPayment,
+                icon: const Icon(Icons.payment),
+                label: const Text('Request payment'),
+              ),
             if (!_busy && !widget.admin && stage == 'quote_sent')
               FilledButton(
                 onPressed: () => _call('respondToBulkQuotation', {
@@ -404,4 +440,77 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
       ),
     );
   }
+}
+
+class _PaymentRequestDialog extends StatefulWidget {
+  const _PaymentRequestDialog({required this.url, required this.message});
+  final String url;
+  final String message;
+
+  @override
+  State<_PaymentRequestDialog> createState() => _PaymentRequestDialogState();
+}
+
+class _PaymentRequestDialogState extends State<_PaymentRequestDialog> {
+  late final _url = TextEditingController(text: widget.url);
+  late final _message = TextEditingController(text: widget.message);
+  String? _error;
+
+  @override
+  void dispose() {
+    _url.dispose();
+    _message.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Request payment'),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _url,
+            decoration: const InputDecoration(
+              labelText: 'Payment link (HTTPS, optional)',
+            ),
+          ),
+          TextField(
+            controller: _message,
+            maxLines: 3,
+            maxLength: 1000,
+            decoration: const InputDecoration(labelText: 'Message to customer'),
+          ),
+          if (_error != null)
+            Text(_error!, style: const TextStyle(color: Colors.red)),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          final value = _url.text.trim();
+          final uri = Uri.tryParse(value);
+          if (value.isNotEmpty &&
+              (uri == null ||
+                  uri.scheme != 'https' ||
+                  uri.host.isEmpty ||
+                  uri.userInfo.isNotEmpty)) {
+            setState(() => _error = 'Enter a valid HTTPS payment link.');
+            return;
+          }
+          Navigator.pop(context, {
+            'paymentUrl': value,
+            'paymentMessage': _message.text.trim(),
+          });
+        },
+        child: const Text('Send request'),
+      ),
+    ],
+  );
 }

@@ -479,7 +479,7 @@ exports.createCustomerSupportTicket = functions.https.onCall(async (data, contex
   if (!categories.has(category)) fail("invalid-argument", "Choose a valid support topic.");
   if (!subject || subject.length > 100) fail("invalid-argument", "Add a subject up to 100 characters.");
   if (message.length < 5 || message.length > 2000) fail("invalid-argument", "Describe the issue in 5 to 2,000 characters.");
-  if (requestType && !["bulk_order", "dress_rental"].includes(requestType)) {
+  if (requestType && !["bulk_order", "special_order", "dress_rental"].includes(requestType)) {
     fail("invalid-argument", "Choose a supported service request type.");
   }
   if (requestType && (linkedOrderId || category !== "Other")) {
@@ -584,7 +584,7 @@ exports.updateCustomerServiceRequest = functions.https.onCall(async (data, conte
     if (!snapshot.exists) fail("not-found", "This Helpdesk request was not found.");
     const ticket = snapshot.data() || {};
     if (ticket.customerUid !== context.auth.uid ||
-        !["bulk_order", "dress_rental"].includes(ticket.requestType)) {
+        !["bulk_order", "special_order", "dress_rental"].includes(ticket.requestType)) {
       fail("permission-denied", "This is not your service request.");
     }
     if (String(ticket.status || "") === "Closed") {

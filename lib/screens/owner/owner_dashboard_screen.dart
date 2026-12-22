@@ -1488,6 +1488,12 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
             color: const Color(0xFF4CAF50),
             actions: [
               (
+                'Special Order Management',
+                Icons.event_note_outlined,
+                const Color(0xFF795548),
+                () => context.push('/owner/special-orders'),
+              ),
+              (
                 'Tailor Order Routing',
                 Icons.receipt_long_rounded,
                 const Color(0xFF4CAF50),

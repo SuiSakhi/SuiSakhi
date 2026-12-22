@@ -34,6 +34,7 @@ class SpecialOrdersScreen extends StatelessWidget {
                         .where(
                           (doc) => const {
                             'bulk_order',
+                            'special_order',
                             'dress_rental',
                           }.contains(doc.data()['requestType']),
                         )
@@ -59,44 +60,13 @@ class SpecialOrdersScreen extends StatelessWidget {
                       ),
                     ),
                     for (final doc in docs)
-                      if (doc.data()['requestType'] == 'bulk_order')
-                        Column(
-                          key: ValueKey(doc.id),
-                          children: [
-                            BulkQuotationCard(
-                              ticketId: doc.id,
-                              data: doc.data(),
-                            ),
-                            SpecialOrderLinks(data: doc.data()),
-                          ],
-                        )
-                      else
-                        Card(
-                          key: ValueKey(doc.id),
-                          child: Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Dress rental',
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 17,
-                                  ),
-                                ),
-                                SelectableText('Request no. ${doc.id}'),
-                                Text(
-                                  'Status · ${doc.data()['status'] ?? 'Open'}',
-                                ),
-                                if ((doc.data()['response']?.toString() ?? '')
-                                    .isNotEmpty)
-                                  Text('SuiSakhi · ${doc.data()['response']}'),
-                                SpecialOrderLinks(data: doc.data()),
-                              ],
-                            ),
-                          ),
-                        ),
+                      Column(
+                        key: ValueKey(doc.id),
+                        children: [
+                          BulkQuotationCard(ticketId: doc.id, data: doc.data()),
+                          SpecialOrderLinks(data: doc.data()),
+                        ],
+                      ),
                   ],
                 );
               },

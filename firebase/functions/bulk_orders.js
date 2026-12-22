@@ -76,7 +76,7 @@ exports.updateSpecialOrderLinks = functions.https.onCall(async (data, context) =
   const invoiceUrl = secureLink(data.invoiceUrl);
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
-    if (!snap.exists || !["bulk_order", "dress_rental"].includes(snap.get("requestType"))) {
+    if (!snap.exists || !["bulk_order", "special_order", "dress_rental"].includes(snap.get("requestType"))) {
       fail("not-found", "Special order request not found.");
     }
     tx.update(ref, {specialPaymentUrl: paymentUrl, specialInvoiceUrl: invoiceUrl,
@@ -127,8 +127,10 @@ exports.manageBulkQuotation = functions.https.onCall(async (data, context) => {
   await requireAdmin(context);
   const ref = ticketReference(data);
   const action = str(data.action);
-  if (!["share", "prepare", "deliver", "invoice"].includes(action)) fail("invalid-argument", "Invalid action.");
+  if (!["share", "prepare", "deliver", "invoice", "request_payment"].includes(action)) fail("invalid-argument", "Invalid action.");
   const quote = action === "share" ? normalizeQuote(data.quote) : null;
+  const paymentUrl = action === "request_payment" ? secureLink(data.paymentUrl) : "";
+  const paymentMessage = action === "request_payment" ? str(data.paymentMessage, 1000) : "";
   const estimatedDate = str(data.estimatedDate, 10);
   if (action === "prepare" && (!/^\d{4}-\d{2}-\d{2}$/.test(estimatedDate) ||
       !Number.isFinite(Date.parse(estimatedDate)) ||
@@ -137,7 +139,7 @@ exports.manageBulkQuotation = functions.https.onCall(async (data, context) => {
   }
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
-    if (!snap.exists || snap.get("requestType") !== "bulk_order") fail("not-found", "Bulk request not found.");
+    if (!snap.exists || !["bulk_order", "special_order", "dress_rental"].includes(snap.get("requestType"))) fail("not-found", "Special order request not found.");
     const ticket = snap.data();
     const stage = ticket.bulkStage || "requested";
     const update = {updatedAt: stamp(), bulkUpdatedByUid: context.auth.uid};
@@ -157,6 +159,14 @@ exports.manageBulkQuotation = functions.https.onCall(async (data, context) => {
       if (stage !== "preparing") fail("failed-precondition", "Start preparation first.");
       update.bulkStage = "delivered";
       update.bulkDeliveredAt = stamp();
+    } else if (action === "request_payment") {
+      if (stage !== "invoiced") fail("failed-precondition", "Issue the final invoice before requesting payment.");
+      update.specialPaymentUrl = paymentUrl;
+      update.specialPaymentMessage = paymentMessage || (paymentUrl
+        ? "Please use the payment link to pay your invoice."
+        : "Please contact SuiSakhi support to arrange payment.");
+      update.specialPaymentRequestedAt = stamp();
+      update.specialPaymentRequestedByUid = context.auth.uid;
     } else {
       if (stage === "invoiced") return;
       if (stage !== "delivered" || !ticket.bulkQuote) fail("failed-precondition", "Deliver the order before issuing the invoice.");
@@ -165,7 +175,7 @@ exports.manageBulkQuotation = functions.https.onCall(async (data, context) => {
       const sequence = (Number(counter.get("nextNumber")) || 0) + 1;
       tx.set(counterRef, {nextNumber: sequence}, {merge: true});
       update.bulkInvoice = {
-        invoiceNumber: `SS-BULK-${String(sequence).padStart(6, "0")}`,
+        invoiceNumber: `SS-${ticket.requestType === "dress_rental" ? "RENTAL" : ticket.requestType === "special_order" ? "SPECIAL" : "BULK"}-${String(sequence).padStart(6, "0")}`,
         issuedAt: admin.firestore.Timestamp.now(),
         supplierName: "Mumma's Nest Pvt Ltd.",
         supplierAddress: "BLUE RIDGE, UNIT A, TOWER 7, HINJEWADI PHASE-1, PUNE - 411057",
@@ -185,7 +195,7 @@ exports.respondToBulkQuotation = functions.https.onCall(async (data, context) =>
   const ref = ticketReference(data);
   await db.runTransaction(async tx => {
     const snap = await tx.get(ref);
-    if (!snap.exists || snap.get("requestType") !== "bulk_order") fail("not-found", "Bulk request not found.");
+    if (!snap.exists || !["bulk_order", "special_order", "dress_rental"].includes(snap.get("requestType"))) fail("not-found", "Special order request not found.");
     const ticket = snap.data();
     if (ticket.customerUid !== context.auth.uid) fail("permission-denied", "This is not your request.");
     if (ticket.bulkStage === "accepted" && ticket.bulkQuoteRevision === data.revision) return;
