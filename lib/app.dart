@@ -6,6 +6,7 @@ import 'screens/auth/login_screen.dart';
 import 'screens/profile/profile_selection_screen.dart';
 import 'screens/profile/customer_account_center_screen.dart';
 import 'screens/profile/customer_orders_hub_screen.dart';
+import 'screens/profile/special_orders_screen.dart';
 import 'screens/profile/customer_addresses_screen.dart';
 import 'screens/profile/customer_profile_screen.dart';
 import 'screens/profile/customer_edit_profile_screen.dart';
@@ -239,6 +240,10 @@ final _router = GoRouter(
       path: '/customer-orders',
       builder: (ctx, state) =>
           CustomerOrdersHubScreen(initialTab: state.uri.queryParameters['tab']),
+    ),
+    GoRoute(
+      path: '/special-orders',
+      builder: (ctx, state) => const SpecialOrdersScreen(),
     ),
     GoRoute(
       path: '/tailoring-dashboard',

@@ -141,6 +141,7 @@ class _CustomerOrdersHubScreenState extends State<CustomerOrdersHubScreen> {
                     onGarmentCare: () => context.push('/garment-care/orders'),
                     onQuickCare: () => context.push('/orders?module=quickFix'),
                     onRentals: () => context.push('/dress-rental-request'),
+                    onSpecialOrders: () => context.push('/special-orders'),
                   ),
                   const SizedBox(height: 16),
                   CustomerOrderTabs(
@@ -391,6 +392,7 @@ class _OrderServiceCategories extends StatelessWidget {
     required this.onGarmentCare,
     required this.onQuickCare,
     required this.onRentals,
+    required this.onSpecialOrders,
   });
 
   final int stitchingCount;
@@ -400,6 +402,7 @@ class _OrderServiceCategories extends StatelessWidget {
   final VoidCallback onGarmentCare;
   final VoidCallback onQuickCare;
   final VoidCallback onRentals;
+  final VoidCallback onSpecialOrders;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -448,6 +451,17 @@ class _OrderServiceCategories extends StatelessWidget {
               color: const Color(0xFFAB39A2),
               background: const Color(0xFFFFF6FF),
               onTap: onRentals,
+            ),
+          ),
+          SizedBox(
+            width: cardWidth,
+            child: _ServiceCategoryCard(
+              title: 'Special Orders',
+              subtitle: 'Bulk, events & rentals',
+              icon: Icons.receipt_long_outlined,
+              color: const Color(0xFF6750A4),
+              background: const Color(0xFFF8F4FF),
+              onTap: onSpecialOrders,
             ),
           ),
         ],

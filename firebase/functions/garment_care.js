@@ -977,8 +977,10 @@ function partnerCoversPickupWindow(profile, slot, preferredPickupAt) {
   return careSchedule.coversPickupWindow(settings, slot, preferredPickupAt);
 }
 
-function isGarmentCareWithinWorkingHours(profile, now = new Date()) {
-  return careSchedule.isWithinWorkingHours(garmentCareOperational(profile), now);
+// The online toggle controls dispatch. A future pickup is checked against
+// working hours for its selected window separately.
+function isGarmentCareOnline(profile) {
+  return garmentCareOperational(profile).availableForOrders === true;
 }
 
 function isPickupWindowPending(shipment, now = new Date()) {
@@ -1027,7 +1029,7 @@ function hasCareServiceCapability(profile, serviceId) {
   return required.some((capability) => hasCareCapability(profile, capability));
 }
 
-async function automaticGarmentCarePartners(now = new Date()) {
+async function automaticGarmentCarePartners() {
   const snapshot = await db.collectionGroup("profiles")
     .where("role", "==", "partner")
     .where("partnerType", "==", "garmentCare")
@@ -1046,8 +1048,9 @@ async function automaticGarmentCarePartners(now = new Date()) {
     priority: Number(garmentCareOperational(doc.data()).adminPriority) || 0,
   }))
     .filter((partner) => isApprovedGarmentCarePartner(partner.profile) &&
-      isGarmentCareWithinWorkingHours(partner.profile, now))
-    .sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name));
+      isGarmentCareOnline(partner.profile))
+    .sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name) ||
+      a.accountId.localeCompare(b.accountId) || a.profileId.localeCompare(b.profileId));
 }
 
 async function autoAssignGarmentCarePickup(shipmentRef, partner, now) {
@@ -1062,7 +1065,7 @@ async function autoAssignGarmentCarePickup(shipmentRef, partner, now) {
         shipment.get("status") !== "queued" || !profile.exists) return false;
     const profileData = profile.data() || {};
     if (!isApprovedGarmentCarePartner(profileData) ||
-        !isGarmentCareWithinWorkingHours(profileData, now) ||
+        !isGarmentCareOnline(profileData) ||
         !hasCareCapability(profileData, "garmentCare.pickupDelivery") ||
         !partnerCoversPickupWindow(profileData, shipment.get("pickupSlot"), shipment.get("preferredPickupAt")) ||
         !isPickupWindowPending(shipment.data(), now)) return false;
@@ -1101,7 +1104,7 @@ async function autoOfferGarmentCareJob(jobRef, partner, now) {
     const profile = profileSnap.data() || {};
     if ((job.status !== "queued" && job.status !== "rejected") ||
         job.dispatchEligible !== true || !isApprovedGarmentCarePartner(profile) ||
-        !isGarmentCareWithinWorkingHours(profile, now) ||
+        !isGarmentCareOnline(profile) ||
         !hasCareServiceCapability(profile, job.serviceId)) return false;
 
     const reassignFromAccountId = text(job.reassignmentFromPartnerAccountId, 128);
@@ -1289,15 +1292,33 @@ async function reconcileCompletedGarmentCareInvoices() {
   return reconciled;
 }
 
+async function loadCareRoutingQueue(collection, filters, cursorKey) {
+  const stateRef = db.doc("config/garmentCareRoutingState");
+  const state = await stateRef.get();
+  let cursor = text(state.get(cursorKey), 128);
+  let query = db.collection(collection);
+  for (const [field, operator, value] of filters) query = query.where(field, operator, value);
+  query = query.orderBy(admin.firestore.FieldPath.documentId()).limit(100);
+  const docs = [];
+  for (let page = 0; page < 5; page++) {
+    const snapshot = await (cursor ? query.startAfter(cursor) : query).get();
+    docs.push(...snapshot.docs);
+    if (snapshot.size < 100) { cursor = ""; break; }
+    cursor = snapshot.docs[snapshot.docs.length - 1].id;
+  }
+  await stateRef.set({[cursorKey]: cursor, updatedAt: SERVER_TIMESTAMP()}, {merge: true});
+  return docs;
+}
+
 async function runAutomaticGarmentCareRouting({
   pickupShipmentIds = null,
   serviceJobIds = null,
   skipInvoiceReconciliation = false,
+  now = new Date(),
 } = {}) {
   const invoiceReconciliations = skipInvoiceReconciliation
     ? 0 : await reconcileCompletedGarmentCareInvoices();
-  const now = new Date();
-  const partners = await automaticGarmentCarePartners(now);
+  const partners = await automaticGarmentCarePartners();
   if (!partners.length) return { pickupAssignments: 0, serviceOffers: 0, invoiceReconciliations };
   let pickupAssignments = 0;
   let serviceOffers = 0;
@@ -1309,23 +1330,17 @@ async function runAutomaticGarmentCareRouting({
     : null;
   const [pickups, jobs] = await Promise.all([
     scopedPickupIds === null
-      ? db.collection("garment_care_shipments")
-        .where("shipmentType", "==", "customer_pickup")
-        .where("status", "==", "queued")
-        .limit(100)
-        .get()
-        .then((snapshot) => snapshot.docs)
+      ? loadCareRoutingQueue("garment_care_shipments", [
+        ["shipmentType", "==", "customer_pickup"], ["status", "==", "queued"],
+      ], "pickupCursor")
       : Promise.all(scopedPickupIds.map((id) =>
         db.collection("garment_care_shipments").doc(id).get()))
         .then((docs) => docs.filter((shipment) => shipment.exists &&
           shipment.get("shipmentType") === "customer_pickup" && shipment.get("status") === "queued")),
     scopedJobIds === null
-      ? db.collection("garment_care_service_jobs")
-        .where("status", "in", ["queued", "rejected"])
-        .where("dispatchEligible", "==", true)
-        .limit(100)
-        .get()
-        .then((snapshot) => snapshot.docs)
+      ? loadCareRoutingQueue("garment_care_service_jobs", [
+        ["status", "in", ["queued", "rejected"]], ["dispatchEligible", "==", true],
+      ], "serviceCursor")
       : Promise.all(scopedJobIds.map((id) =>
         db.collection("garment_care_service_jobs").doc(id).get()))
         .then((docs) => docs.filter((job) => job.exists &&
@@ -2184,6 +2199,23 @@ exports.createGarmentCareOrder = functions.https.onCall(async (data, context) =>
       fail("invalid-argument", `That pickup window has started or passed for ${groupCode}. Choose an available date and time.`);
     }
     schedules[groupCode] = { preferredPickupAt: at, pickupSlot: slot };
+  }
+  // Reject before committing a new request when no online approved partner
+  // can cover its pickup and each requested care service.
+  const onlinePartners = await automaticGarmentCarePartners();
+  for (const line of normalizedLines) {
+    for (const step of line.serviceSteps) {
+      if (!onlinePartners.some(partner => hasCareServiceCapability(partner.profile, step.serviceId))) {
+        fail("failed-precondition", "No Garment Care partner is currently available for this service. Please try again tomorrow or contact SuiSakhi support.");
+      }
+    }
+    for (const groupCode of new Set(line.serviceSteps.map(step => step.groupCode))) {
+      const schedule = schedules[groupCode];
+      if (!onlinePartners.some(partner => hasCareCapability(partner.profile, "garmentCare.pickupDelivery") &&
+          partnerCoversPickupWindow(partner.profile, schedule.pickupSlot, schedule.preferredPickupAt))) {
+        fail("failed-precondition", "No Garment Care partner is currently available for this pickup window. Please try another day or contact SuiSakhi support.");
+      }
+    }
   }
 
   const groups = new Map(serviceGroupCodes.map((code) => {
@@ -5506,6 +5538,9 @@ exports.autoRouteGarmentCareOrders = functions.pubsub
     console.log("Automatic Garment Care routing sweep completed", result);
     return result;
   });
+
+// Internal entry point for the UAT routing scheduler.
+exports.runAutomaticGarmentCareRouting = runAutomaticGarmentCareRouting;
 
 async function issueGarmentCareInvoiceAfterConsent(orderId, deliveryGroupId) {
   const orderRef = db.collection("garment_care_orders").doc(orderId);

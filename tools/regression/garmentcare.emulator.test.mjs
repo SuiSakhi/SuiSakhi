@@ -307,10 +307,24 @@ async function cleanup() {
   await db.doc('config/payouts').delete();
 }
 
-before(() => {
+before(async () => {
   if (!process.env.FIRESTORE_EMULATOR_HOST) {
     throw new Error('Garment Care integration tests require the Firestore emulator.');
   }
+  const accountId = `${testRunId}-routing-account`;
+  partnerAccounts.add(accountId);
+  await db.doc(`accounts/${accountId}/profiles/care`).set({
+    role: 'partner', partnerType: 'garmentCare', status: 'active', operationalStatus: 'active',
+    activationStatus: 'active', approvalStatus: 'approved', kycStatus: 'verified',
+    partnerData: {extensions: {garmentCare: {
+      operational: {availableForOrders: true, adminPriority: 1, openAt: '08:00', closeAt: '23:00'},
+      capabilities: {declaredCapabilityCodes: ['garmentCare.pickupDelivery', 'garmentCare.laundry',
+        'garmentCare.dryCleaning', 'garmentCare.steamPressing', 'garmentCare.rollPress',
+        'garmentCare.pressing', 'garmentCare.stainRemoval', 'garmentCare.fabricCare',
+        'garmentCare.sareeCare', 'garmentCare.specialGarmentCare', 'garmentCare.homeTextileCare',
+        'garmentCare.footwearCare', 'garmentCare.accessoriesCare']},
+    }}},
+  });
 });
 after(cleanup);
 
@@ -517,7 +531,7 @@ test('Garment Care checkout creates a linked order, job, garment identity and pi
   assert.equal(jobs.docs[0].get('dispatchEligible'), true);
   assert.equal(shipments.size, 1);
   assert.equal(shipments.docs[0].get('shipmentType'), 'customer_pickup');
-  assert.equal(shipments.docs[0].get('status'), 'queued');
+  assert.equal(shipments.docs[0].get('status'), 'assigned');
   const identity = await db.collection('garment_identities').doc(items.docs[0].get('garmentId')).get();
   assert.equal(identity.get('customerUid'), customerUid);
   assert.equal(identity.get('currentCustodianType'), 'customer');

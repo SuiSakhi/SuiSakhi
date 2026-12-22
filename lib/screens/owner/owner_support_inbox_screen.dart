@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 
 import 'helpdesk_order_explorer_screen.dart';
 import '../../widgets/orders/bulk_quotation.dart';
+import '../../widgets/orders/special_order_links.dart';
 
 class OwnerSupportInboxScreen extends StatefulWidget {
   const OwnerSupportInboxScreen({super.key});
@@ -832,6 +833,14 @@ class _EditSupportTicketSheetState extends State<_EditSupportTicketSheet> {
                         ticketId: widget.ticketId,
                         data: widget.data,
                         admin: true,
+                      ),
+                    if (const {
+                      'bulk_order',
+                      'dress_rental',
+                    }.contains(widget.data['requestType']))
+                      SpecialOrderLinksEditor(
+                        ticketId: widget.ticketId,
+                        data: widget.data,
                       ),
                     if (_customerComments.isNotEmpty) ...[
                       const SizedBox(height: 16),

@@ -58,6 +58,33 @@ function ticketReference(data) {
   return db.collection("support_tickets").doc(id);
 }
 
+function secureLink(value) {
+  const link = str(value, 1500);
+  if (!link) return "";
+  let parsed;
+  try { parsed = new URL(link); } catch (_) { fail("invalid-argument", "Enter a valid HTTPS link."); }
+  if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) {
+    fail("invalid-argument", "Enter a valid HTTPS link.");
+  }
+  return parsed.toString();
+}
+
+exports.updateSpecialOrderLinks = functions.https.onCall(async (data, context) => {
+  await requireAdmin(context);
+  const ref = ticketReference(data);
+  const paymentUrl = secureLink(data.paymentUrl);
+  const invoiceUrl = secureLink(data.invoiceUrl);
+  await db.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists || !["bulk_order", "dress_rental"].includes(snap.get("requestType"))) {
+      fail("not-found", "Special order request not found.");
+    }
+    tx.update(ref, {specialPaymentUrl: paymentUrl, specialInvoiceUrl: invoiceUrl,
+      specialLinksUpdatedAt: stamp(), specialLinksUpdatedByUid: context.auth.uid, updatedAt: stamp()});
+  });
+  return {ticketId: ref.id};
+});
+
 exports.createBulkOrderRequest = functions.https.onCall(async (data, context) => {
   if (!context.auth) fail("unauthenticated", "Sign in to request a quotation.");
   const requestId = str(data && data.requestId, 80);

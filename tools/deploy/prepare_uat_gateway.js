@@ -1,4 +1,4 @@
-// Prepare a gateway-only Firebase source package without binding secrets used
+// Prepare a UAT gateway and care scheduler source package without binding secrets used
 // exclusively by other exported functions. The gateway still dispatches the
 // original handlers and retains its App Check and service-account settings.
 const fs = require("node:fs");
@@ -18,7 +18,8 @@ fs.cpSync(source, target, {recursive: true, filter: (entry) => {
 }});
 fs.renameSync(path.join(target, "index.js"), path.join(target, "uat_gateway_handlers.js"));
 fs.writeFileSync(path.join(target, "index.js"),
-  'exports.workspaceOperationsV2 = require("./workspace_operations").createWorkspaceOperations(() => require("./uat_gateway_handlers"));\n');
+  'exports.workspaceOperationsV2 = require("./workspace_operations").createWorkspaceOperations(() => require("./uat_gateway_handlers"));\n' +
+  'exports.autoRouteGarmentCareOrders = require("./uat_care_scheduler").autoRouteGarmentCareOrders;\n');
 fs.symlinkSync(path.join(source, "node_modules"), path.join(target, "node_modules"), "dir");
 fs.writeFileSync(path.join(destination, "firebase.json"), JSON.stringify({
   functions: [{source: "functions", codebase: "default",

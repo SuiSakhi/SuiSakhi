@@ -107,6 +107,7 @@ const OPERATIONS = new Set([
   "submitOrderFeedback",
   "submitQuickCareRating",
   "updateCustomerServiceRequest",
+  "updateSpecialOrderLinks",
   "updateGarmentCareDeliveryPartnerAvailability",
   "updateGarmentCarePartnerPreferences",
   "updateGarmentCarePartnerPriority",

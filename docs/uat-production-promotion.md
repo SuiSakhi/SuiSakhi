@@ -135,3 +135,26 @@ Publish a Garment Care rate card with Antiseptic / Antibacterial Wash blank.
 Verify other configured services remain available and the hygiene option is
 hidden. Configure its price and verify the optional wash is included in the
 estimate and partner quote. Check partial prices are rejected.
+
+## Special Orders and Garment Care routing
+
+In UAT, open My Orders and select Special Orders. Verify bulk and rental
+requests show their reference, status, quotation and any links shared by
+Admin in Support Tickets. Check payment and invoice links with a test customer.
+The links are supplied manually by Admin and must use HTTPS.
+
+For Garment Care, verify an approved online partner with the required
+capabilities receives the pickup in descending Admin priority order. The
+selected pickup window must fit the partner's working hours. A partner's
+online toggle can remain on outside opening hours for future pickups. Verify
+an offline partner is skipped and a new checkout with no eligible partner
+shows the support message. The scheduled UAT routing sweep runs every five
+minutes. Existing queued requests are retried when an eligible partner is
+available. Verify the partner receives and can accept the assignment before
+promoting any changes to production.
+
+After deploying the UAT care scheduler, run
+`tools/deploy/configure_uat_care_scheduler.sh` and verify its Cloud Run logs.
+The UAT scheduler uses the authenticated Cloud Run URL and matching OIDC
+audience. The Firebase deployment can reset the target. Keep the service
+private and retain the UAT service account's invoker permission.

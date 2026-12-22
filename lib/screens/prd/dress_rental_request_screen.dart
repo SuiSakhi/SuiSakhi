@@ -272,7 +272,7 @@ class _DressRentalRequestScreenState extends State<DressRentalRequestScreen> {
         FilledButton(
           onPressed: () {
             Navigator.pop(dialogContext);
-            context.push('/customer-help-support');
+            context.push('/special-orders');
           },
           child: const Text('My requests'),
         ),

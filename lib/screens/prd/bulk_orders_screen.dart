@@ -160,7 +160,7 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
         FilledButton(
           onPressed: () {
             Navigator.pop(dialogContext);
-            context.push('/orders?module=bulkOrder');
+            context.push('/special-orders');
           },
           child: const Text('My Orders'),
         ),

@@ -66,6 +66,12 @@ test('bulk request, quotation, acceptance, delivery and invoice retain one refer
     platformFee: 100, gstPercent: 5, gstMode: 'intra_state'};
   await assert.rejects(handlers.manageBulkQuotation.run({ticketId, action: 'share', quote}, auth),
     {code: 'permission-denied'});
+  await assert.rejects(handlers.updateSpecialOrderLinks.run({ticketId, paymentUrl: 'https://example.test/pay'}, auth),
+    {code: 'permission-denied'});
+  await assert.rejects(handlers.updateSpecialOrderLinks.run({ticketId, paymentUrl: 'http://example.test/pay'}, staff),
+    {code: 'invalid-argument'});
+  await handlers.updateSpecialOrderLinks.run({ticketId, paymentUrl: 'https://example.test/pay'}, staff);
+  assert.equal((await db.doc('support_tickets/' + ticketId).get()).get('specialPaymentUrl'), 'https://example.test/pay');
   await handlers.manageBulkQuotation.run({ticketId, action: 'share', quote}, staff);
   await handlers.manageBulkQuotation.run({ticketId, action: 'share', quote}, staff);
   await assert.rejects(handlers.respondToBulkQuotation.run({ticketId, revision: 2}, stranger),
