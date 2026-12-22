@@ -1712,3 +1712,6 @@ exports.cancelHelpdeskQuickCareOrder = functions.https.onCall(async (data, conte
   });
   return {status: "cancelled", noCancellationFee: true, refundDue};
 });
+
+// Shared authorization for special-order operations.
+exports.requireHelpdesk = requireHelpdesk;

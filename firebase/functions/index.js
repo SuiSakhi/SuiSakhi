@@ -686,5 +686,7 @@ exports.createBulkOrderRequest = bulkOrders.createBulkOrderRequest;
 exports.manageBulkQuotation = bulkOrders.manageBulkQuotation;
 exports.respondToBulkQuotation = bulkOrders.respondToBulkQuotation;
 exports.updateSpecialOrderLinks = bulkOrders.updateSpecialOrderLinks;
+exports.uploadSpecialQuotationPhoto = bulkOrders.uploadSpecialQuotationPhoto;
+exports.getSpecialQuotationPhoto = bulkOrders.getSpecialQuotationPhoto;
 exports.workspaceOperationsV2 = require("./workspace_operations")
     .createWorkspaceOperations(() => module.exports);

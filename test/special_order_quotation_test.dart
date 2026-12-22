@@ -3,6 +3,41 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:suisakhi/widgets/orders/bulk_quotation.dart';
 
 void main() {
+  testWidgets(
+    'Admin can prepare a quotation with optional fields and a photo',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: BulkQuotationCard(
+              ticketId: 'bulk-test-123',
+              admin: true,
+              closeOnSave: false,
+              data: {'requestType': 'bulk_order'},
+            ),
+          ),
+        ),
+      );
+      await tester.ensureVisible(find.text('Prepare quotation'));
+      await tester.tap(find.text('Prepare quotation'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Prepare quotation'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Share quotation'), findsOneWidget);
+      await tester.ensureVisible(find.text('Capture photo'));
+      expect(find.text('Upload photo'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'See attached quote');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Share quotation'), findsNothing);
+    },
+  );
+
   testWidgets('Admin can open a rental payment request and validate its link', (
     tester,
   ) async {

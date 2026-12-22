@@ -172,3 +172,21 @@ Verify the customer can see the quotation, invoice and payment request in My
 Orders → Special Orders. Check rental and bulk requests with separate customer
 and Admin accounts. Garment Care custody sections appear only while matching
 tasks exist; verify actionable cards and load errors remain visible.
+
+## Payment alerts and quotation photos
+
+Verify a pending Garment Care invoice appears on the customer homepage and in
+notifications, ahead of completed orders. It should disappear after payment.
+For a bulk request, share a quotation with only a note or a captured/uploaded
+photo, then open it as the customer. Check an unrelated account cannot read the
+photo. Configured Helpdesk staff can share quotations. Complete the billing
+fields when issuing the final invoice. Photos are private, limited to 4 MB,
+and support JPEG, PNG and WebP.
+
+The UAT gateway service account has `roles/storage.objectCreator` on the
+UAT bucket for photo uploads and existing object-viewer access for reads.
+The callable validates staff access and stores photos under the request ID.
+Before promotion, verify the production gateway identity and bucket permissions,
+review the production branch's separate tailoring checkpoint, and reconcile
+the shared changes without overwriting environment settings. Production release
+and branch updates require an explicit release instruction.

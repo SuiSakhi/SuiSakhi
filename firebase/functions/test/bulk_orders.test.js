@@ -29,3 +29,16 @@ test("quotation actions require authentication", async () => {
   await assert.rejects(manageBulkQuotation.run({}, {}), {code: "unauthenticated"});
   await assert.rejects(respondToBulkQuotation.run({}, {}), {code: "unauthenticated"});
 });
+
+test("quotation drafts accept partial details and reject invalid supplied values", () => {
+  const {normalizeQuotationDraft, quotationPhotoType} = require("../bulk_orders");
+  const draft = normalizeQuotationDraft({notes: "Wedding quotation", quantity: "2"});
+  assert.equal(draft.quantity, 2);
+  assert.equal(draft.unitPrice, null);
+  assert.equal(draft.total, null);
+  assert.throws(() => normalizeQuotationDraft({}), {code: "invalid-argument"});
+  assert.throws(() => normalizeQuotationDraft({unitPrice: -1}), {code: "invalid-argument"});
+  assert.throws(() => normalizeQuotationDraft({gstPercent: 101}), {code: "invalid-argument"});
+  assert.throws(() => quotationPhotoType(Buffer.from("not an image")), {code: "invalid-argument"});
+  assert.deepEqual(quotationPhotoType(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), ["jpg", "image/jpeg"]);
+});

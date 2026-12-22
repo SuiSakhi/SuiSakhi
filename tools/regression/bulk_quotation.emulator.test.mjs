@@ -122,3 +122,50 @@ test('rental requests support the same quote and invoice workflow with admin pay
   assert.equal(ticket.specialPaymentUrl, 'https://example.test/pay');
   assert.ok(ticket.specialPaymentRequestedAt);
 });
+
+test('Helpdesk can share a private photo quotation and only the customer or staff can view it', async () => {
+  if (!process.env.FIREBASE_STORAGE_EMULATOR_HOST) {
+    throw new Error('Run the Storage emulator for quotation photo tests.');
+  }
+  const supportRef = db.doc('config/support');
+  const previousSupport = await supportRef.get();
+  const support = {auth: {uid: uid + '-support', token: {}}};
+  let id;
+  let photoPath;
+  const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=';
+  try {
+    await supportRef.set({supportUids: [support.auth.uid]});
+    ({ticketId: id} = await handlers.createBulkOrderRequest.run({
+      requestId: randomUUID(), customerName: 'Test', details: {
+        packageType: 'Wedding', eventType: 'Wedding', eventDetails: 'Test event',
+        eventLocation: 'Pune', address: 'Pune', outfitCount: 2,
+      },
+    }, auth));
+    await assert.rejects(handlers.uploadSpecialQuotationPhoto.run({ticketId: id, photoBase64: image}, stranger),
+      {code: 'permission-denied'});
+    ({photoPath} = await handlers.uploadSpecialQuotationPhoto.run({ticketId: id, photoBase64: image}, support));
+    await handlers.manageBulkQuotation.run({ticketId: id, action: 'share',
+      quote: {notes: 'See attached quotation', photoPath}}, support);
+    await assert.rejects(handlers.getSpecialQuotationPhoto.run({ticketId: id}, stranger),
+      {code: 'permission-denied'});
+    assert.equal((await handlers.getSpecialQuotationPhoto.run({ticketId: id}, auth)).photoBase64, image);
+    await handlers.respondToBulkQuotation.run({ticketId: id, revision: 1}, auth);
+    await handlers.manageBulkQuotation.run({ticketId: id, action: 'prepare', estimatedDate: '2027-02-01'}, staff);
+    await handlers.manageBulkQuotation.run({ticketId: id, action: 'deliver'}, staff);
+    await assert.rejects(handlers.manageBulkQuotation.run({ticketId: id, action: 'invoice'}, staff),
+      {code: 'invalid-argument'});
+    await handlers.manageBulkQuotation.run({ticketId: id, action: 'invoice', invoiceQuote: {
+      dressType: 'Blouse', eventName: 'Wedding', address: 'Pune', placeOfSupply: 'Maharashtra',
+      sac: '9988', quantity: 2, unitPrice: 500, platformFee: 0, gstPercent: 5, gstMode: 'intra_state',
+    }}, staff);
+    assert.equal((await db.doc('support_tickets/' + id).get()).get('bulkInvoice.quote.total'), 1050);
+  } finally {
+    if (photoPath) {
+      const {getDefaultStorageBucket} = require('./storage_bucket.js');
+      await getDefaultStorageBucket().file(photoPath).delete({ignoreNotFound: true});
+    }
+    if (id) await db.doc('support_tickets/' + id).delete();
+    if (previousSupport.exists) await supportRef.set(previousSupport.data());
+    else await supportRef.delete();
+  }
+});

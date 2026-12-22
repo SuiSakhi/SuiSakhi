@@ -1,6 +1,10 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../services/workspace_callable.dart';
 
@@ -77,6 +81,29 @@ class BulkRequestsList extends StatelessWidget {
   }
 }
 
+class _QuoteControllerScope extends StatefulWidget {
+  const _QuoteControllerScope({required this.controllers, required this.child});
+
+  final Iterable<TextEditingController> controllers;
+  final Widget child;
+
+  @override
+  State<_QuoteControllerScope> createState() => _QuoteControllerScopeState();
+}
+
+class _QuoteControllerScopeState extends State<_QuoteControllerScope> {
+  @override
+  void dispose() {
+    for (final controller in widget.controllers) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class BulkQuotationCard extends StatefulWidget {
   const BulkQuotationCard({
     super.key,
@@ -126,7 +153,7 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
     }
   }
 
-  Future<void> _editQuote() async {
+  Future<void> _editQuote({bool forInvoice = false}) async {
     final existing = _map(widget.data['bulkQuote']);
     final request = _map(widget.data['requestDetails']);
     final fields = <String, TextEditingController>{
@@ -156,124 +183,320 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
                     request['eventDetails'] ?? request['eventType'],
                   'address' => request['address'],
                   'quantity' => request['outfitCount'],
+                  'platformFee' => forInvoice ? 0 : null,
                   _ => null,
                 },
           ),
         ),
     };
-    String mode = _value(existing['gstMode']).isEmpty
-        ? 'intra_state'
-        : _value(existing['gstMode']);
+    String mode = _value(existing['gstMode']);
+    String photoPath = _value(existing['photoPath']);
+    Uint8List? photoBytes;
     String? error;
+    bool uploading = false;
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Prepare quotation'),
-          content: SizedBox(
-            width: 420,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final entry in fields.entries)
-                    TextField(
-                      controller: entry.value,
-                      keyboardType:
-                          const {
-                            'quantity',
-                            'unitPrice',
-                            'platformFee',
-                            'gstPercent',
-                          }.contains(entry.key)
-                          ? const TextInputType.numberWithOptions(decimal: true)
-                          : TextInputType.text,
-                      decoration: InputDecoration(
-                        labelText: const {
-                          'dressType': 'Dress type',
-                          'eventName': 'Event name',
-                          'address': 'Billing address',
-                          'placeOfSupply': 'Place of supply',
-                          'buyerGstin': 'Buyer GSTIN (optional)',
-                          'sac': 'SAC / HSN code',
-                          'quantity': 'Quantity',
-                          'unitPrice': 'Unit price (₹)',
-                          'platformFee': 'Platform fee (₹)',
-                          'gstPercent': 'GST (%)',
-                          'notes': 'Notes (optional)',
-                        }[entry.key],
-                      ),
-                    ),
-                  DropdownButtonFormField<String>(
-                    initialValue: mode,
-                    decoration: const InputDecoration(labelText: 'GST type'),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'intra_state',
-                        child: Text('In-state · CGST + SGST'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'inter_state',
-                        child: Text('Inter-state · IGST'),
-                      ),
-                    ],
-                    onChanged: (value) => setDialogState(() => mode = value!),
-                  ),
-                  if (error != null)
-                    Text(error!, style: const TextStyle(color: Colors.red)),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final values = {
-                  for (final entry in fields.entries)
-                    entry.key: entry.value.text.trim(),
-                };
-                if ([
-                      'dressType',
-                      'eventName',
-                      'address',
-                      'placeOfSupply',
-                      'sac',
-                    ].any((key) => values[key]!.isEmpty) ||
-                    int.tryParse(values['quantity']!) == null ||
-                    [
-                      'unitPrice',
-                      'platformFee',
-                      'gstPercent',
-                    ].any((key) => double.tryParse(values[key]!) == null)) {
+      builder: (_) => _QuoteControllerScope(
+        controllers: fields.values,
+        child: StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            Future<void> pick(ImageSource source) async {
+              try {
+                final image = await ImagePicker().pickImage(
+                  source: source,
+                  maxWidth: 1800,
+                  maxHeight: 2200,
+                  imageQuality: 82,
+                );
+                if (image == null) return;
+                final bytes = await image.readAsBytes();
+                if (!dialogContext.mounted) return;
+                setDialogState(() {
+                  if (bytes.isEmpty || bytes.length > 4 * 1024 * 1024) {
+                    error = 'Choose a photo up to 4 MB.';
+                  } else {
+                    photoBytes = bytes;
+                    photoPath = '';
+                    error = null;
+                  }
+                });
+              } catch (_) {
+                if (dialogContext.mounted) {
                   setDialogState(
-                    () => error = 'Complete the required details and prices.',
+                    () => error = 'Could not open the photo. Please retry.',
                   );
+                }
+              }
+            }
+
+            Future<void> submit() async {
+              final values = {
+                for (final entry in fields.entries)
+                  entry.key: entry.value.text.trim(),
+              };
+              final quantity = int.tryParse(values['quantity']!);
+              final numbers = <String, double?>{
+                for (final key in ['unitPrice', 'platformFee', 'gstPercent'])
+                  key: double.tryParse(values[key]!),
+              };
+              if (forInvoice &&
+                  ([
+                        'dressType',
+                        'eventName',
+                        'address',
+                        'placeOfSupply',
+                        'sac',
+                      ].any((key) => values[key]!.isEmpty) ||
+                      quantity == null ||
+                      numbers.values.any((value) => value == null) ||
+                      mode.isEmpty)) {
+                setDialogState(
+                  () => error =
+                      'Complete the billing details and prices to issue the invoice.',
+                );
+                return;
+              }
+              if ((values['quantity']!.isNotEmpty &&
+                      (quantity == null || quantity < 1)) ||
+                  numbers.entries.any(
+                    (entry) =>
+                        values[entry.key]!.isNotEmpty &&
+                        (entry.value == null ||
+                            !entry.value!.isFinite ||
+                            entry.value! < 0),
+                  ) ||
+                  (numbers['gstPercent'] != null &&
+                      numbers['gstPercent']! > 100)) {
+                setDialogState(() => error = 'Check the numbers you entered.');
+                return;
+              }
+              if (!forInvoice &&
+                  photoBytes == null &&
+                  photoPath.isEmpty &&
+                  values.values.every((value) => value.isEmpty)) {
+                setDialogState(
+                  () => error = 'Add details, a note, or a photo.',
+                );
+                return;
+              }
+              if (photoBytes != null && !forInvoice) {
+                setDialogState(() {
+                  uploading = true;
+                  error = null;
+                });
+                try {
+                  final response = await WorkspaceCallable.call(
+                    'uploadSpecialQuotationPhoto',
+                    {
+                      'ticketId': widget.ticketId,
+                      'photoBase64': base64Encode(photoBytes!),
+                    },
+                  );
+                  photoPath =
+                      (response.data as Map)['photoPath']?.toString() ?? '';
+                  if (photoPath.isEmpty) {
+                    throw StateError('Photo upload failed.');
+                  }
+                } catch (_) {
+                  if (dialogContext.mounted) {
+                    setDialogState(() {
+                      uploading = false;
+                      error = 'Could not upload the photo. Please retry.';
+                    });
+                  }
                   return;
                 }
-                Navigator.pop(context, <String, dynamic>{
-                  ...values,
-                  'quantity': int.parse(values['quantity']!),
-                  for (final key in ['unitPrice', 'platformFee', 'gstPercent'])
-                    key: double.parse(values[key]!),
-                  'gstMode': mode,
-                });
-              },
-              child: const Text('Share quotation'),
-            ),
-          ],
+              }
+              if (!dialogContext.mounted) return;
+              Navigator.pop(dialogContext, <String, dynamic>{
+                ...values,
+                'quantity': quantity,
+                ...numbers,
+                'gstMode': mode,
+                if (photoPath.isNotEmpty) 'photoPath': photoPath,
+              });
+            }
+
+            return AlertDialog(
+              title: Text(
+                forInvoice ? 'Review final invoice' : 'Prepare quotation',
+              ),
+              content: SizedBox(
+                width: 420,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!forInvoice)
+                        const Text(
+                          'Share a photo, enter details, or use both. Fields are optional.',
+                        ),
+                      for (final entry in fields.entries)
+                        TextField(
+                          controller: entry.value,
+                          keyboardType:
+                              const {
+                                'quantity',
+                                'unitPrice',
+                                'platformFee',
+                                'gstPercent',
+                              }.contains(entry.key)
+                              ? const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                )
+                              : TextInputType.text,
+                          decoration: InputDecoration(
+                            labelText: const {
+                              'dressType': 'Dress type',
+                              'eventName': 'Event name',
+                              'address': 'Billing address',
+                              'placeOfSupply': 'Place of supply',
+                              'buyerGstin': 'Buyer GSTIN',
+                              'sac': 'SAC / HSN code',
+                              'quantity': 'Quantity',
+                              'unitPrice': 'Unit price (₹)',
+                              'platformFee': 'Platform fee (₹)',
+                              'gstPercent': 'GST (%)',
+                              'notes': 'Notes',
+                            }[entry.key],
+                          ),
+                        ),
+                      DropdownButtonFormField<String>(
+                        initialValue: mode,
+                        decoration: const InputDecoration(
+                          labelText: 'GST type',
+                        ),
+                        items: const [
+                          DropdownMenuItem(
+                            value: '',
+                            child: Text('Not specified'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'intra_state',
+                            child: Text('In-state · CGST + SGST'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'inter_state',
+                            child: Text('Inter-state · IGST'),
+                          ),
+                        ],
+                        onChanged: (value) =>
+                            setDialogState(() => mode = value ?? ''),
+                      ),
+                      if (!forInvoice) ...[
+                        const SizedBox(height: 12),
+                        if (photoBytes != null)
+                          Image.memory(
+                            photoBytes!,
+                            height: 120,
+                            fit: BoxFit.contain,
+                          ),
+                        if (photoPath.isNotEmpty)
+                          const Text('Quotation photo attached'),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            TextButton.icon(
+                              onPressed: uploading
+                                  ? null
+                                  : () => pick(ImageSource.camera),
+                              icon: const Icon(Icons.camera_alt_outlined),
+                              label: const Text('Capture photo'),
+                            ),
+                            TextButton.icon(
+                              onPressed: uploading
+                                  ? null
+                                  : () => pick(ImageSource.gallery),
+                              icon: const Icon(Icons.photo_library_outlined),
+                              label: const Text('Upload photo'),
+                            ),
+                            if (photoBytes != null || photoPath.isNotEmpty)
+                              TextButton(
+                                onPressed: uploading
+                                    ? null
+                                    : () => setDialogState(() {
+                                        photoBytes = null;
+                                        photoPath = '';
+                                      }),
+                                child: const Text('Remove photo'),
+                              ),
+                          ],
+                        ),
+                      ],
+                      if (error != null)
+                        Text(error!, style: const TextStyle(color: Colors.red)),
+                      if (uploading) const LinearProgressIndicator(),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: uploading
+                      ? null
+                      : () => Navigator.pop(dialogContext),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: uploading ? null : submit,
+                  child: Text(
+                    forInvoice ? 'Issue final invoice' : 'Share quotation',
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
-    for (final controller in fields.values) {
-      controller.dispose();
-    }
     if (result != null && mounted) {
-      await _call('manageBulkQuotation', {'action': 'share', 'quote': result});
+      await _call(
+        'manageBulkQuotation',
+        forInvoice
+            ? {'action': 'invoice', 'invoiceQuote': result}
+            : {'action': 'share', 'quote': result},
+      );
     }
+  }
+
+  Future<void> _viewPhoto() async {
+    final future = WorkspaceCallable.call('getSpecialQuotationPhoto', {
+      'ticketId': widget.ticketId,
+    });
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Quotation photo'),
+        content: SizedBox(
+          width: 400,
+          height: MediaQuery.sizeOf(context).height * 0.55,
+          child: FutureBuilder(
+            future: future,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const Text('Could not load the photo. Please retry.');
+              }
+              if (!snapshot.hasData) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              final data = snapshot.data!.data as Map;
+              final encoded = data['photoBase64']?.toString() ?? '';
+              try {
+                return Image.memory(base64Decode(encoded), fit: BoxFit.contain);
+              } catch (_) {
+                return const Text('Could not display the photo.');
+              }
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _prepare() async {
@@ -310,8 +533,10 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
 
   @override
   Widget build(BuildContext context) {
-    final quote = _map(widget.data['bulkQuote']);
     final invoice = _map(widget.data['bulkInvoice']);
+    final sharedQuote = _map(widget.data['bulkQuote']);
+    final invoiceQuote = _map(invoice['quote']);
+    final quote = invoiceQuote.isNotEmpty ? invoiceQuote : sharedQuote;
     final request = _map(widget.data['requestDetails']);
     Widget line(String label, Object? value) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
@@ -368,28 +593,47 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
                 line('Supplier address', invoice['supplierAddress']),
                 line('GSTIN', invoice['supplierGstin']),
               ],
-              line('Dress type', quote['dressType']),
-              line('SAC / HSN', quote['sac']),
-              line('Event', quote['eventName']),
+              if (_value(quote['dressType']).isNotEmpty)
+                line('Dress type', quote['dressType']),
+              if (_value(quote['sac']).isNotEmpty)
+                line('SAC / HSN', quote['sac']),
+              if (_value(quote['eventName']).isNotEmpty)
+                line('Event', quote['eventName']),
               line('Bill to', widget.data['customerName']),
-              line('Billing address', quote['address']),
-              line('Place of supply', quote['placeOfSupply']),
+              if (_value(quote['address']).isNotEmpty)
+                line('Billing address', quote['address']),
+              if (_value(quote['placeOfSupply']).isNotEmpty)
+                line('Place of supply', quote['placeOfSupply']),
               if (_value(quote['buyerGstin']).isNotEmpty)
                 line('Buyer GSTIN', quote['buyerGstin']),
-              line('Quantity', quote['quantity']),
-              line('Unit price', _rupees(quote['unitPrice'])),
-              line('Subtotal', _rupees(quote['subtotal'])),
-              line('Platform fee', _rupees(quote['platformFee'])),
-              line('GST rate', '${quote['gstPercent']}%'),
-              if (quote['gstMode'] == 'intra_state') ...[
+              if (quote['quantity'] != null)
+                line('Quantity', quote['quantity']),
+              if (quote['unitPrice'] != null)
+                line('Unit price', _rupees(quote['unitPrice'])),
+              if (quote['subtotal'] != null)
+                line('Subtotal', _rupees(quote['subtotal'])),
+              if (quote['platformFee'] != null)
+                line('Platform fee', _rupees(quote['platformFee'])),
+              if (quote['gstPercent'] != null)
+                line('GST rate', '${quote['gstPercent']}%'),
+              if (quote['gstMode'] == 'intra_state' &&
+                  quote['cgst'] != null) ...[
                 line('CGST', _rupees(quote['cgst'])),
                 line('SGST', _rupees(quote['sgst'])),
-              ] else
+              ] else if (quote['gstMode'] == 'inter_state' &&
+                  quote['igst'] != null)
                 line('IGST', _rupees(quote['igst'])),
-              line('Total', _rupees(quote['total'])),
+              if (quote['total'] != null)
+                line('Total', _rupees(quote['total'])),
               if (_value(quote['notes']).isNotEmpty)
                 line('Notes', quote['notes']),
             ],
+            if (_value(sharedQuote['photoPath']).isNotEmpty)
+              TextButton.icon(
+                onPressed: _viewPhoto,
+                icon: const Icon(Icons.image_outlined),
+                label: const Text('View quotation photo'),
+              ),
             if (_value(widget.data['bulkEstimatedDate']).isNotEmpty)
               line('Estimated delivery', widget.data['bulkEstimatedDate']),
             if (_error != null)
@@ -401,7 +645,7 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
                 widget.admin &&
                 (stage == 'requested' || stage == 'quote_sent'))
               TextButton(
-                onPressed: _editQuote,
+                onPressed: () => _editQuote(),
                 child: Text(
                   stage == 'requested'
                       ? 'Prepare quotation'
@@ -421,8 +665,7 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
               ),
             if (!_busy && widget.admin && stage == 'delivered')
               TextButton(
-                onPressed: () =>
-                    _call('manageBulkQuotation', {'action': 'invoice'}),
+                onPressed: () => _editQuote(forInvoice: true),
                 child: const Text('Issue final invoice'),
               ),
             if (!_busy && widget.admin && stage == 'invoiced')

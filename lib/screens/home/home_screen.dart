@@ -64,14 +64,17 @@ void _showHomeNotificationsSheet(
   List<_GarmentCarePaymentNotice> carePaymentNotices,
   List<_GarmentCareOrderNotice> careOrderNotices,
 ) {
+  final visibleCareNotices = carePaymentNotices.take(4).toList(growable: false);
+  var remaining = 4 - visibleCareNotices.length;
   final visibleCareOrderNotices = careOrderNotices
-      .take(4)
-      .toList(growable: false);
-  var remaining = 4 - visibleCareOrderNotices.length;
-  final visibleCareNotices = carePaymentNotices
+      .where(
+        (notice) => !visibleCareNotices.any(
+          (payment) => payment.orderId == notice.orderId,
+        ),
+      )
       .take(remaining > 0 ? remaining : 0)
       .toList(growable: false);
-  remaining -= visibleCareNotices.length;
+  remaining -= visibleCareOrderNotices.length;
   final visibleAlerts = alerts
       .take(remaining > 0 ? remaining : 0)
       .toList(growable: false);
@@ -107,7 +110,7 @@ void _showHomeNotificationsSheet(
                 textAlign: TextAlign.center,
               )
             else
-              for (final notice in visibleCareOrderNotices)
+              for (final notice in visibleCareNotices)
                 Card(
                   color: const Color(0xFFFFF2F7),
                   child: ListTile(
@@ -115,9 +118,9 @@ void _showHomeNotificationsSheet(
                       Icons.local_laundry_service_outlined,
                       color: AppColors.primary,
                     ),
-                    title: Text(notice.title),
+                    title: const Text('Garment Care payment is due'),
                     subtitle: Text(
-                      'Order ${notice.orderNumber} · ${notice.message}',
+                      'Order ${notice.orderNumber} · ₹${notice.amountDue.toStringAsFixed(0)} ready to pay',
                     ),
                     trailing: const Icon(Icons.chevron_right_rounded),
                     onTap: () {
@@ -128,7 +131,7 @@ void _showHomeNotificationsSheet(
                     },
                   ),
                 ),
-            for (final notice in visibleCareNotices)
+            for (final notice in visibleCareOrderNotices)
               Card(
                 color: const Color(0xFFFFF2F7),
                 child: ListTile(
@@ -136,9 +139,9 @@ void _showHomeNotificationsSheet(
                     Icons.local_laundry_service_outlined,
                     color: AppColors.primary,
                   ),
-                  title: const Text('Garment Care payment is due'),
+                  title: Text(notice.title),
                   subtitle: Text(
-                    'Order ${notice.orderNumber} · ₹${notice.amountDue.toStringAsFixed(0)} ready to pay',
+                    'Order ${notice.orderNumber} · ${notice.message}',
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
@@ -495,7 +498,11 @@ class _HomeContentState extends State<_HomeContent> {
             final grouped = <String, _GarmentCarePaymentNotice>{};
             for (final invoice in snapshot.docs) {
               final data = invoice.data();
-              if (data['invoiceStatus'] != 'issued') continue;
+              if (data['invoiceStatus'] != 'issued' ||
+                  data['paymentStatus'] == 'captured' ||
+                  data['paidAt'] != null) {
+                continue;
+              }
               final orderId = data['orderId']?.toString().trim() ?? '';
               if (orderId.isEmpty) continue;
               final orderNumber = data['orderNumber']?.toString().trim() ?? '';
@@ -543,6 +550,27 @@ class _HomeContentState extends State<_HomeContent> {
               _carePaymentNotices,
               _careOrderNotices,
             ),
+            for (final notice in _carePaymentNotices)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Card(
+                  color: const Color(0xFFFFF2F7),
+                  child: ListTile(
+                    leading: const Icon(
+                      Icons.payment_rounded,
+                      color: AppColors.primary,
+                    ),
+                    title: const Text('Garment Care payment is due'),
+                    subtitle: Text(
+                      'Order ${notice.orderNumber} · ₹${notice.amountDue.toStringAsFixed(0)}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => context.push(
+                      '/garment-care/orders/${Uri.encodeComponent(notice.orderId)}',
+                    ),
+                  ),
+                ),
+              ),
             const SizedBox(height: 18),
             _buildQuickActions(context),
             const SizedBox(height: 20),

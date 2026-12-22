@@ -1,6 +1,8 @@
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
-const {createHash} = require("node:crypto");
+const {createHash, randomUUID} = require("node:crypto");
+const {requireHelpdesk} = require("./helpdesk");
+const {getDefaultStorageBucket} = require("./storage_bucket");
 if (!admin.apps.length) admin.initializeApp();
 const db = admin.firestore();
 const stamp = admin.firestore.FieldValue.serverTimestamp;
@@ -43,14 +45,90 @@ function normalizeQuote(raw) {
     notes: str(raw.notes, 1200)};
 }
 
-async function requireAdmin(context) {
-  if (!context.auth) fail("unauthenticated", "Sign in as an Admin.");
-  const config = await db.doc("config/admin").get();
-  const uids = config.get("adminUids");
-  if (!Array.isArray(uids) || !uids.includes(context.auth.uid)) {
-    fail("permission-denied", "Configured Admin access is required.");
+// Quotations may be shared as a photo, partial details, or both. Final
+// invoices still use normalizeQuote for the complete billing calculation.
+function normalizeQuotationDraft(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail("invalid-argument", "Enter quotation details.");
+  const draft = {};
+  for (const key of ["dressType", "eventName", "address", "placeOfSupply", "buyerGstin", "sac", "notes", "gstMode", "photoPath"]) {
+    draft[key] = str(raw[key], key === "notes" ? 1200 : key === "address" ? 500 : 200);
   }
+  draft.buyerGstin = draft.buyerGstin.toUpperCase();
+  for (const key of ["quantity", "unitPrice", "platformFee", "gstPercent"]) {
+    const value = raw[key];
+    draft[key] = value == null || value === "" ? null : Number(value);
+  }
+  const {quantity, unitPrice, platformFee, gstPercent} = draft;
+  if ((quantity != null && (!Number.isInteger(quantity) || quantity < 1 || quantity > 100000)) ||
+      [unitPrice, platformFee].some(n => n != null && (!Number.isFinite(n) || n < 0 || n > 10000000)) ||
+      (gstPercent != null && (!Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 100)) ||
+      (draft.sac && !/^\d{4,8}$/.test(draft.sac)) ||
+      (draft.buyerGstin && !/^[0-9A-Z]{15}$/.test(draft.buyerGstin)) ||
+      (draft.gstMode && !["intra_state", "inter_state"].includes(draft.gstMode))) {
+    fail("invalid-argument", "Check the values you entered for the quotation.");
+  }
+  if (!Object.entries(draft).some(([key, value]) => value !== "" && value != null &&
+      !["gstMode"].includes(key))) {
+    fail("invalid-argument", "Add quotation details, a note, or a photo.");
+  }
+  draft.subtotal = quantity != null && unitPrice != null ? money(quantity * unitPrice) : null;
+  draft.taxableAmount = draft.subtotal != null ? money(draft.subtotal + (platformFee || 0)) : null;
+  draft.gstAmount = draft.taxableAmount != null && gstPercent != null ? money(draft.taxableAmount * gstPercent / 100) : null;
+  draft.cgst = draft.gstAmount != null && draft.gstMode === "intra_state" ? money(draft.gstAmount / 2) : null;
+  draft.sgst = draft.cgst != null ? money(draft.gstAmount - draft.cgst) : null;
+  draft.igst = draft.gstAmount != null && draft.gstMode === "inter_state" ? draft.gstAmount : null;
+  draft.total = draft.gstAmount != null && draft.gstMode ? money(draft.taxableAmount + draft.gstAmount) : null;
+  return draft;
 }
+
+function quotationPhotoType(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return ["jpg", "image/jpeg"];
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return ["png", "image/png"];
+  if (bytes.length >= 12 && bytes.toString("ascii", 0, 4) === "RIFF" &&
+      bytes.toString("ascii", 8, 12) === "WEBP") return ["webp", "image/webp"];
+  fail("invalid-argument", "Choose a JPEG, PNG or WebP quotation photo.");
+}
+
+exports.uploadSpecialQuotationPhoto = functions.https.onCall(async (data, context) => {
+  const actor = await requireHelpdesk(context);
+  const ref = ticketReference(data);
+  const ticket = await ref.get();
+  if (!ticket.exists || !["bulk_order", "special_order", "dress_rental"].includes(ticket.get("requestType"))) {
+    fail("not-found", "Special order request not found.");
+  }
+  if (!["requested", "quote_sent"].includes(ticket.get("bulkStage") || "requested")) {
+    fail("failed-precondition", "The quotation has already been accepted.");
+  }
+  const encoded = typeof data.photoBase64 === "string" ? data.photoBase64 : "";
+  if (!encoded || encoded.length > 5592408 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+    fail("invalid-argument", "Choose a quotation photo up to 4 MB.");
+  }
+  const bytes = Buffer.from(encoded, "base64");
+  if (!bytes.length || bytes.length > 4 * 1024 * 1024) fail("invalid-argument", "Choose a quotation photo up to 4 MB.");
+  const [extension, contentType] = quotationPhotoType(bytes);
+  const path = `special_order_quotation_photos/${ref.id}/${randomUUID()}.${extension}`;
+  await getDefaultStorageBucket().file(path).save(bytes, {
+    resumable: false, metadata: {contentType, metadata: {ticketId: ref.id, uploadedByUid: actor.uid}},
+  });
+  return {photoPath: path};
+});
+
+exports.getSpecialQuotationPhoto = functions.https.onCall(async (data, context) => {
+  if (!context.auth) fail("unauthenticated", "Sign in to view this quotation.");
+  const ref = ticketReference(data);
+  const ticket = await ref.get();
+  if (!ticket.exists || !["bulk_order", "special_order", "dress_rental"].includes(ticket.get("requestType"))) {
+    fail("not-found", "Special order request not found.");
+  }
+  if (ticket.get("customerUid") !== context.auth.uid) await requireHelpdesk(context);
+  const path = str(ticket.get("bulkQuote.photoPath"), 200);
+  if (!path || !path.startsWith(`special_order_quotation_photos/${ref.id}/`)) {
+    fail("not-found", "No quotation photo is attached.");
+  }
+  const file = getDefaultStorageBucket().file(path);
+  const [[bytes], [metadata]] = await Promise.all([file.download(), file.getMetadata()]);
+  return {photoBase64: bytes.toString("base64"), contentType: metadata.contentType};
+});
 
 function ticketReference(data) {
   const id = str(data && data.ticketId, 128);
@@ -70,7 +148,7 @@ function secureLink(value) {
 }
 
 exports.updateSpecialOrderLinks = functions.https.onCall(async (data, context) => {
-  await requireAdmin(context);
+  await requireHelpdesk(context);
   const ref = ticketReference(data);
   const paymentUrl = secureLink(data.paymentUrl);
   const invoiceUrl = secureLink(data.invoiceUrl);
@@ -124,11 +202,19 @@ exports.createBulkOrderRequest = functions.https.onCall(async (data, context) =>
 });
 
 exports.manageBulkQuotation = functions.https.onCall(async (data, context) => {
-  await requireAdmin(context);
+  await requireHelpdesk(context);
   const ref = ticketReference(data);
   const action = str(data.action);
   if (!["share", "prepare", "deliver", "invoice", "request_payment"].includes(action)) fail("invalid-argument", "Invalid action.");
-  const quote = action === "share" ? normalizeQuote(data.quote) : null;
+  const quote = action === "share" ? normalizeQuotationDraft(data.quote) : null;
+  if (quote && quote.photoPath) {
+    if (!quote.photoPath.startsWith(`special_order_quotation_photos/${ref.id}/`) ||
+        !/^[a-f0-9-]{36}\.(jpg|png|webp)$/.test(quote.photoPath.split("/").pop())) {
+      fail("invalid-argument", "Invalid quotation photo.");
+    }
+    const [metadata] = await getDefaultStorageBucket().file(quote.photoPath).getMetadata();
+    if (!metadata.metadata || metadata.metadata.ticketId !== ref.id) fail("invalid-argument", "Invalid quotation photo.");
+  }
   const paymentUrl = action === "request_payment" ? secureLink(data.paymentUrl) : "";
   const paymentMessage = action === "request_payment" ? str(data.paymentMessage, 1000) : "";
   const estimatedDate = str(data.estimatedDate, 10);
@@ -174,13 +260,14 @@ exports.manageBulkQuotation = functions.https.onCall(async (data, context) => {
       const counter = await tx.get(counterRef);
       const sequence = (Number(counter.get("nextNumber")) || 0) + 1;
       tx.set(counterRef, {nextNumber: sequence}, {merge: true});
+      const finalQuote = normalizeQuote(data.invoiceQuote || ticket.bulkQuote);
       update.bulkInvoice = {
         invoiceNumber: `SS-${ticket.requestType === "dress_rental" ? "RENTAL" : ticket.requestType === "special_order" ? "SPECIAL" : "BULK"}-${String(sequence).padStart(6, "0")}`,
         issuedAt: admin.firestore.Timestamp.now(),
         supplierName: "Mumma's Nest Pvt Ltd.",
         supplierAddress: "BLUE RIDGE, UNIT A, TOWER 7, HINJEWADI PHASE-1, PUNE - 411057",
         supplierGstin: "27AASCM3413E1ZH",
-        quote: ticket.bulkQuote,
+        quote: finalQuote,
       };
       update.bulkStage = "invoiced";
       update.status = "Resolved";
@@ -208,3 +295,5 @@ exports.respondToBulkQuotation = functions.https.onCall(async (data, context) =>
 });
 
 module.exports.normalizeQuote = normalizeQuote;
+module.exports.normalizeQuotationDraft = normalizeQuotationDraft;
+module.exports.quotationPhotoType = quotationPhotoType;

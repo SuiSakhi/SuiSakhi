@@ -112,6 +112,8 @@ class WorkspaceCallable {
     'submitQuickCareRating',
     'updateCustomerServiceRequest',
     'updateSpecialOrderLinks',
+    'uploadSpecialQuotationPhoto',
+    'getSpecialQuotationPhoto',
     'updateGarmentCareDeliveryPartnerAvailability',
     'updateGarmentCarePartnerPreferences',
     'updateGarmentCarePartnerPriority',
