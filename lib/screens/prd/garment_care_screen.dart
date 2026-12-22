@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -211,16 +212,21 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
           (draft?['checkoutRequestId']?.toString().trim().isNotEmpty != true)) {
         _queueCartDraftSave();
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _cartDraftLoading = false;
         _cartDraftLoadFailed = true;
       });
+      final code = error is FirebaseException
+          ? error.code
+          : error is StateError
+          ? 'customer-profile'
+          : 'restore-failed';
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Could not restore your saved care cart. Retry before editing it.',
+            'Could not restore your saved care cart. Retry before editing it. (Support code: $code)',
           ),
         ),
       );

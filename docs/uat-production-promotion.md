@@ -112,3 +112,9 @@ Partner profile. Bulk errors provide a safer message for uncertain submission.
 Live UAT verification remains pending. Refresh Google Cloud/Firebase CLI
 sign-in, inspect the UAT gateway logs and confirm the deployed Firestore rules
 match this source before retesting on a device. Keep production unchanged.
+
+UAT build 13 was built locally with the registered UAT Android signing
+certificate. The deployed UAT Firestore rules match this source. No gateway
+requests were found at the reported screenshot time. Retest bulk submission and
+Garment Care on a device and capture the support code if either fails. The
+live cause remains unconfirmed until that retest.

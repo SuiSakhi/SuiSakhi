@@ -132,13 +132,16 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
     }
   }
 
-  String _bulkRequestError(FirebaseFunctionsException error) => switch (error.code) {
+  String _bulkRequestError(FirebaseFunctionsException error) {
+    final message = switch (error.code) {
     'unauthenticated' => 'Your sign-in could not be verified. Please sign in again.',
     'invalid-argument' => 'Please check the event details and try again.',
     'permission-denied' => 'This request could not be authorized. Please contact support.',
     'resource-exhausted' => 'Too many requests. Please wait before trying again.',
-    _ => 'The request could not be confirmed. Check My requests before trying again.',
-  };
+      _ => 'The request could not be confirmed. Check My requests before trying again.',
+    };
+    return '$message (Support code: ${error.code})';
+  }
 
   Future<void> _showSubmitted(String ticketId) => showDialog<void>(
     context: context,
