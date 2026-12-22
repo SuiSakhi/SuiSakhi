@@ -100,3 +100,15 @@ so the complete Storage rules suite remains unverified in this run.
 
 Delivery Partner and Helpdesk signed-in device flows still require operational
 verification. A source checkpoint does not establish a production deployment.
+
+## Bulk requests and Garment Care cart
+
+The December 22 UAT report covered bulk consultation submission and opening
+Garment Care. Local emulator checks passed for a bulk ticket through the UAT
+gateway and for owner-only first-time cart reads and draft saves. The client now
+checks the default active Customer profile if the last selected profile is a
+Partner profile. Bulk errors provide a safer message for uncertain submission.
+
+Live UAT verification remains pending. Refresh Google Cloud/Firebase CLI
+sign-in, inspect the UAT gateway logs and confirm the deployed Firestore rules
+match this source before retesting on a device. Keep production unchanged.

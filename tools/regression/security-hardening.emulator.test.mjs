@@ -1,6 +1,9 @@
+import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {before, after, beforeEach, test} from 'node:test';
 import {initializeTestEnvironment, assertFails, assertSucceeds} from '@firebase/rules-unit-testing';
+import firebase from 'firebase/compat/app';
+import 'firebase/compat/firestore';
 
 let env;
 before(async () => {
@@ -61,4 +64,24 @@ test('subscription reads require verified owner or admin; writes require admin',
   await assertFails(user('unverified', {email:'partner@example.test', email_verified:false}).doc(path).get());
   await assertFails(partner.doc(path).update({active:true}));
   await assertSucceeds(user('admin').doc(path).update({active:false}));
+});
+
+test('customers can open an absent care cart and restore their own saved draft', async () => {
+  await env.withSecurityRulesDisabled(async context => {
+    await context.firestore().doc('accounts/account-a/profiles/customer').set({
+      role: 'customer', status: 'active',
+    });
+  });
+  const path = 'accounts/account-a/profiles/customer/garment_care_cart_drafts/current';
+  const draft = phoneA().doc(path);
+  assert.equal((await assertSucceeds(draft.get())).exists, false);
+  await assertSucceeds(draft.set({
+    customerUid: 'a', accountId: 'account-a', profileId: 'customer',
+    schemaVersion: 1, checkoutRequestId: '1234567890123456',
+    items: [], pickupAddressId: null, pickupSlotsByGroup: {}, pickupDatesByGroup: {},
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+  }));
+  assert.equal((await assertSucceeds(draft.get())).exists, true);
+  await assertFails(phoneB().doc(path).get());
+  await assertFails(phoneB().doc(path).delete());
 });

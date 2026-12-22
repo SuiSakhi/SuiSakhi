@@ -1,5 +1,6 @@
-import 'package:flutter/material.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/app_state.dart';
@@ -124,10 +125,20 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
       _message(
         error is FirebaseAuthException
             ? 'Sign in to send this request.'
-            : 'The request could not be sent. Please try again.',
+            : error is FirebaseFunctionsException
+            ? _bulkRequestError(error)
+            : 'The request could not be sent. Please check My requests before trying again.',
       );
     }
   }
+
+  String _bulkRequestError(FirebaseFunctionsException error) => switch (error.code) {
+    'unauthenticated' => 'Your sign-in could not be verified. Please sign in again.',
+    'invalid-argument' => 'Please check the event details and try again.',
+    'permission-denied' => 'This request could not be authorized. Please contact support.',
+    'resource-exhausted' => 'Too many requests. Please wait before trying again.',
+    _ => 'The request could not be confirmed. Check My requests before trying again.',
+  };
 
   Future<void> _showSubmitted(String ticketId) => showDialog<void>(
     context: context,
