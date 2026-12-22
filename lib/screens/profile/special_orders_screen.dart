@@ -64,6 +64,9 @@ class SpecialOrdersScreen extends StatelessWidget {
                         key: ValueKey(doc.id),
                         children: [
                           BulkQuotationCard(ticketId: doc.id, data: doc.data()),
+                          if ((doc.data()['response']?.toString() ?? '')
+                              .isNotEmpty)
+                            Text('SuiSakhi · ${doc.data()['response']}'),
                           SpecialOrderLinks(data: doc.data()),
                         ],
                       ),

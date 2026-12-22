@@ -337,7 +337,10 @@ class _BulkQuotationCardState extends State<BulkQuotationCard> {
             ),
             if (quote.isEmpty) ...[
               line('Event', request['eventDetails'] ?? request['eventType']),
-              line('Package', request['packageType']),
+              if (_value(request['packageType']).isNotEmpty)
+                line('Package', request['packageType']),
+              if (_value(request['rentalDuration']).isNotEmpty)
+                line('Rental duration', request['rentalDuration']),
               line('Outfits', request['outfitCount']),
               line('Address', request['address']),
             ] else ...[
