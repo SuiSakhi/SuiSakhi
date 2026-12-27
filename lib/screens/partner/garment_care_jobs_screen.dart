@@ -17,6 +17,7 @@ import '../../core/garment_care_guidance.dart';
 import '../../models/garment_care_completion_template.dart';
 import '../../models/garment_care_domain.dart';
 import '../../services/garment_care_service.dart';
+import '../../services/firebase_storage_helpers.dart';
 import '../../widgets/orders/care_voice_note_link.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_availability_card.dart';
@@ -3397,15 +3398,15 @@ class _PartnerInspectionFormState extends State<_PartnerInspectionForm> {
       if (uid.isEmpty) throw StateError('Sign in again before saving a photo.');
       final path =
           'garment_care_evidence/${inspectionContext['orderId']}/inspection/${widget.jobId}/${inspectionContext['garmentId']}/$uid/${DateTime.now().microsecondsSinceEpoch}.jpg';
-      await FirebaseStorage.instance
-          .ref(path)
-          .putFile(
-            File(image.path),
-            SettableMetadata(
-              contentType: 'image/jpeg',
-              customMetadata: {'partnerUid': uid, 'jobId': widget.jobId},
-            ),
-          );
+      final uploadedUrl = await FirebaseStorageHelpers.putImageGetDownloadUrl(
+        ref: FirebaseStorage.instance.ref(path),
+        file: File(image.path),
+        contentType: 'image/jpeg',
+        customMetadata: {'partnerUid': uid, 'jobId': widget.jobId},
+      );
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
+        throw StateError('The inspection photo could not be uploaded.');
+      }
       if (mounted) setState(() => _evidencePath = path);
     } catch (error) {
       if (context.mounted) {
@@ -3890,20 +3891,21 @@ class _ShipmentActionState extends State<_ShipmentAction> {
           final stamp = DateTime.now().microsecondsSinceEpoch;
           final path =
               'garment_care_evidence/${shipment['orderId']}/${widget.shipmentId}/$garmentId/$currentUid/$stamp.jpg';
-          await FirebaseStorage.instance
-              .ref(path)
-              .putFile(
-                File(image.path),
-                SettableMetadata(
-                  contentType: 'image/jpeg',
-                  customMetadata: {
-                    'partnerUid': currentUid,
-                    'orderId': shipment['orderId'].toString(),
-                    'shipmentId': widget.shipmentId,
-                    'garmentId': garmentId,
-                  },
-                ),
+          final uploadedUrl =
+              await FirebaseStorageHelpers.putImageGetDownloadUrl(
+                ref: FirebaseStorage.instance.ref(path),
+                file: File(image.path),
+                contentType: 'image/jpeg',
+                customMetadata: {
+                  'partnerUid': currentUid,
+                  'orderId': shipment['orderId'].toString(),
+                  'shipmentId': widget.shipmentId,
+                  'garmentId': garmentId,
+                },
               );
+          if (uploadedUrl == null || uploadedUrl.isEmpty) {
+            throw StateError('The pickup photo could not be uploaded.');
+          }
           evidence[garmentId] = path;
         }
       }
@@ -4869,6 +4871,7 @@ class _ShipmentStreamSection extends StatelessWidget {
             : record['toPartnerAccountId']?.toString() ?? '';
         final key = [
           record['orderNumber'] ?? record['orderId'] ?? '',
+          record['deliveryGroupId'] ?? '',
           record['shipmentType'] ?? '',
           record['status'] ?? '',
           record['deliveryMode'] ?? '',
@@ -4901,6 +4904,18 @@ class _ShipmentStreamSection extends StatelessWidget {
                 incoming: incoming,
                 deliveryPartnerOnly: deliveryPartnerOnly,
               )
+            else if (!incoming &&
+                transferGroup.length > 1 &&
+                transferGroup.every(
+                  (shipment) =>
+                      _isPartnerCustomerDeliveryPinTask(shipment.data()),
+                ))
+              _GroupedCustomerDeliveryPinCard(
+                key: ValueKey('delivery_pin_${transferGroup.first.id}_group'),
+                shipments: transferGroup,
+                accountId: accountId,
+                profileId: profileId,
+              )
             else
               _GroupedCustodyTransferCard(
                 key: ValueKey(
@@ -4916,6 +4931,149 @@ class _ShipmentStreamSection extends StatelessWidget {
       );
     },
   );
+}
+
+class _GroupedCustomerDeliveryPinCard extends StatefulWidget {
+  const _GroupedCustomerDeliveryPinCard({
+    super.key,
+    required this.shipments,
+    required this.accountId,
+    required this.profileId,
+  });
+
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> shipments;
+  final String accountId;
+  final String profileId;
+
+  @override
+  State<_GroupedCustomerDeliveryPinCard> createState() =>
+      _GroupedCustomerDeliveryPinCardState();
+}
+
+class _GroupedCustomerDeliveryPinCardState
+    extends State<_GroupedCustomerDeliveryPinCard> {
+  bool _saving = false;
+
+  Future<void> _confirmGroup() async {
+    var enteredPin = '';
+    var validPin = false;
+    final pin = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Confirm group delivery'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Enter the Customer’s last four phone digits once for all ${widget.shipments.length} garments on this invoice group.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                onChanged: (value) {
+                  enteredPin = value.trim();
+                  setDialogState(() {
+                    validPin = RegExp(r'^\d{4}$').hasMatch(enteredPin);
+                  });
+                },
+                decoration: const InputDecoration(
+                  labelText: 'Customer delivery PIN',
+                  counterText: '',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: validPin
+                  ? () => Navigator.pop(dialogContext, enteredPin)
+                  : null,
+              child: const Text('Confirm group handover'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (pin == null || !mounted) return;
+    setState(() => _saving = true);
+    var completed = 0;
+    String? firstError;
+    for (final shipment in widget.shipments) {
+      try {
+        await GarmentCareService.confirmCustomerDelivery(
+          shipmentId: shipment.id,
+          pin: pin,
+          accountId: widget.accountId,
+          profileId: widget.profileId,
+        );
+        completed++;
+      } on FirebaseFunctionsException catch (error) {
+        firstError ??=
+            error.message ?? 'A garment handover could not be confirmed.';
+      } catch (_) {
+        firstError ??=
+            'A garment handover could not be confirmed. Check the connection and retry.';
+      }
+    }
+    if (!mounted) return;
+    final message = completed == widget.shipments.length
+        ? 'One PIN confirmed delivery for all ${widget.shipments.length} garments in this group.'
+        : completed == 0
+        ? firstError ?? 'Could not confirm this group delivery.'
+        : '$completed of ${widget.shipments.length} garments were delivered. Retry the remaining garments with the same group PIN. ${firstError ?? ''}';
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+    setState(() => _saving = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final first = widget.shipments.first.data();
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Customer delivery · ${_shortOrderLabel(first['orderNumber'], first['orderId'])}',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${widget.shipments.length} garments · one paid invoice group · one PIN',
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _saving ? null : _confirmGroup,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.verified_user_outlined),
+                label: Text(
+                  _saving ? 'Confirming group…' : 'Confirm all with one PIN',
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _GroupedCustodyTransferCard extends StatelessWidget {
@@ -6084,20 +6242,17 @@ class _CustodyShipmentCardState extends State<_CustodyShipmentCard> {
           final stamp = DateTime.now().microsecondsSinceEpoch;
           final path =
               'garment_care_evidence/$orderId/${widget.shipmentId}/$garmentId/$uid/$stamp.jpg';
-          await FirebaseStorage.instance
-              .ref(path)
-              .putFile(
-                File(image.path),
-                SettableMetadata(
-                  contentType: 'image/jpeg',
-                  customMetadata: {
-                    'orderId': orderId,
-                    'shipmentId': widget.shipmentId,
-                    'garmentId': garmentId,
-                    'partnerUid': uid,
-                  },
-                ),
-              );
+          await FirebaseStorageHelpers.putImage(
+            ref: FirebaseStorage.instance.ref(path),
+            file: File(image.path),
+            contentType: 'image/jpeg',
+            customMetadata: {
+              'orderId': orderId,
+              'shipmentId': widget.shipmentId,
+              'garmentId': garmentId,
+              'partnerUid': uid,
+            },
+          );
           evidence[garmentId] = path;
         }
       }

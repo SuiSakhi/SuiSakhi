@@ -177,6 +177,7 @@ exports.recordGarmentCarePaymentAtDelivery = garmentCare.recordGarmentCarePaymen
 exports.recordAdminPartnerPayout = garmentCare.recordAdminPartnerPayout;
 exports.recordAdminPartnerPayoutBatch = garmentCare.recordAdminPartnerPayoutBatch;
 exports.lookupGarmentCareOrderTag = garmentCare.lookupGarmentCareOrderTag;
+exports.lookupTailoringOrderTag = orderAssignment.lookupTailoringOrderTag;
 exports.updateGarmentCarePartnerPreferences = garmentCare.updateGarmentCarePartnerPreferences;
 exports.updateGarmentCareDeliveryPartnerAvailability = garmentCare.updateGarmentCareDeliveryPartnerAvailability;
 exports.updateGarmentCarePartnerPriority = garmentCare.updateGarmentCarePartnerPriority;

@@ -97,6 +97,7 @@ class StoreProductService {
       for (final image in product.images) image.view: image,
     };
 
+    final uploadedImages = <StoreProductImage>[];
     for (final entry in newImagesByView.entries) {
       final file = entry.value;
       final ext = FirebaseStorageHelpers.imageFileExt(
@@ -127,7 +128,10 @@ class StoreProductService {
       if (url == null || url.isEmpty) {
         throw StateError('Could not upload the ${entry.key} product photo.');
       }
-      imagesByView[entry.key] = StoreProductImage(view: entry.key, url: url);
+      uploadedImages.add(StoreProductImage(view: entry.key, url: url));
+    }
+    for (final image in uploadedImages) {
+      imagesByView[image.view] = image;
     }
 
     final savedProduct = StoreProduct(

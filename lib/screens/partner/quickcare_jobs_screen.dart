@@ -11,6 +11,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:record/record.dart';
 
 import '../../core/constants/app_colors.dart';
+import '../../services/firebase_storage_helpers.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 
 class QuickCareJobsScreen extends StatefulWidget {
@@ -74,10 +75,13 @@ class _QuickCareJobsScreenState extends State<QuickCareJobsScreen> {
       setState(() => _loading = true);
     }
     try {
-      final response = await WorkspaceCallable.call('getQuickCarePartnerJobs', <String, dynamic>{
-            'partnerAccountId': widget.accountId,
-            'partnerProfileId': widget.profileId,
-          });
+      final response = await WorkspaceCallable.call(
+        'getQuickCarePartnerJobs',
+        <String, dynamic>{
+          'partnerAccountId': widget.accountId,
+          'partnerProfileId': widget.profileId,
+        },
+      );
       final payload = Map<String, dynamic>.from(response.data as Map);
       List<Map<String, dynamic>> read(String key) =>
           (payload[key] as List<dynamic>? ?? const [])
@@ -276,11 +280,14 @@ class _QuickCareJobsScreenState extends State<QuickCareJobsScreen> {
     if (_savingAvailability) return;
     setState(() => _savingAvailability = true);
     try {
-      await WorkspaceCallable.call('setQuickCarePartnerAvailability', <String, dynamic>{
-            ..._partnerPayload(),
-            'availableForOrders': available,
-            'availabilitySlots': slots,
-          });
+      await WorkspaceCallable.call(
+        'setQuickCarePartnerAvailability',
+        <String, dynamic>{
+          ..._partnerPayload(),
+          'availableForOrders': available,
+          'availabilitySlots': slots,
+        },
+      );
       if (!mounted) return;
       setState(() {
         _availableForOrders = available;
@@ -470,15 +477,15 @@ class _QuickCareJobsScreenState extends State<QuickCareJobsScreen> {
       if (uid == null) throw StateError('Sign in to attach evidence.');
       final path =
           'quickcare_evidence/$id/$uid/${DateTime.now().microsecondsSinceEpoch}.jpg';
-      await FirebaseStorage.instance
-          .ref(path)
-          .putData(
-            await file.readAsBytes(),
-            SettableMetadata(
-              contentType: 'image/jpeg',
-              customMetadata: {'partnerUid': uid},
-            ),
-          );
+      final uploadedUrl = await FirebaseStorageHelpers.putImageGetDownloadUrl(
+        ref: FirebaseStorage.instance.ref(path),
+        bytes: await file.readAsBytes(),
+        contentType: 'image/jpeg',
+        customMetadata: {'partnerUid': uid},
+      );
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
+        throw StateError('The evidence photo could not be uploaded.');
+      }
       await _call('attachQuickCareEvidence', {
         ..._partnerPayload(),
         'orderId': id,

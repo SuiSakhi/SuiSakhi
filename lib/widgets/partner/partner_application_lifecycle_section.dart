@@ -1,8 +1,12 @@
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../models/partner_application.dart';
+import '../../services/firebase_storage_helpers.dart';
 import 'partner_agreement_acceptance_dialog.dart';
 
 /// Common lifecycle presentation for every SuiSakhi Partner application.
@@ -154,7 +158,7 @@ class PartnerApplicationStatusNotice extends StatelessWidget {
 ///
 /// Each screen supplies callbacks so category-specific save and hydration logic
 /// remains outside this reusable component.
-class PartnerApplicationLifecycleActions extends StatelessWidget {
+class PartnerApplicationLifecycleActions extends StatefulWidget {
   const PartnerApplicationLifecycleActions({
     super.key,
     required this.application,
@@ -178,16 +182,27 @@ class PartnerApplicationLifecycleActions extends StatelessWidget {
   final VoidCallback onContinueLater;
 
   @override
+  State<PartnerApplicationLifecycleActions> createState() =>
+      _PartnerApplicationLifecycleActionsState();
+}
+
+class _PartnerApplicationLifecycleActionsState
+    extends State<PartnerApplicationLifecycleActions> {
+  final _picker = ImagePicker();
+  final Map<String, XFile> _identityDocuments = {};
+  bool _uploadingDocuments = false;
+
+  @override
   Widget build(BuildContext context) {
-    final status = application.status;
+    final status = widget.application.status;
 
     if (status == PartnerApplicationStatus.rejected) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           FilledButton.icon(
-            onPressed: saving ? null : onApplyAgain,
-            icon: saving
+            onPressed: widget.saving ? null : widget.onApplyAgain,
+            icon: widget.saving
                 ? const SizedBox(
                     width: 18,
                     height: 18,
@@ -197,7 +212,9 @@ class PartnerApplicationLifecycleActions extends StatelessWidget {
                     ),
                   )
                 : const Icon(Icons.refresh_rounded),
-            label: Text(saving ? 'Creating New Application...' : 'Apply Again'),
+            label: Text(
+              widget.saving ? 'Creating New Application...' : 'Apply Again',
+            ),
           ),
           const SizedBox(height: 10),
           _backButton(),
@@ -217,7 +234,9 @@ class PartnerApplicationLifecycleActions extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         OutlinedButton.icon(
-          onPressed: canSaveDraft && !saving ? onSaveDraft : null,
+          onPressed: widget.canSaveDraft && !widget.saving
+              ? widget.onSaveDraft
+              : null,
           style: OutlinedButton.styleFrom(
             minimumSize: const Size.fromHeight(52),
             textStyle: const TextStyle(
@@ -225,18 +244,24 @@ class PartnerApplicationLifecycleActions extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
-          icon: saving
+          icon: widget.saving
               ? const SizedBox(
                   width: 18,
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.save_outlined),
-          label: Text(saving ? 'Saving Draft...' : 'Save Draft'),
+          label: Text(widget.saving ? 'Saving Draft...' : 'Save Draft'),
         ),
         const SizedBox(height: 10),
+        _identityDocumentSection(),
+        const SizedBox(height: 10),
         FilledButton.icon(
-          onPressed: canSubmit && !saving
+          onPressed:
+              widget.canSubmit &&
+                  _identityDocuments.length == 3 &&
+                  !widget.saving &&
+                  !_uploadingDocuments
               ? () => _reviewAgreementsAndSubmit(context)
               : null,
           style: FilledButton.styleFrom(
@@ -246,9 +271,16 @@ class PartnerApplicationLifecycleActions extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
-          icon: const Icon(Icons.send_rounded),
+          icon: _uploadingDocuments
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.send_rounded),
           label: Text(
-            status == PartnerApplicationStatus.changesRequested
+            widget.application.status ==
+                    PartnerApplicationStatus.changesRequested
                 ? 'Resubmit for Review'
                 : 'Submit for Review',
           ),
@@ -264,7 +296,7 @@ class PartnerApplicationLifecycleActions extends StatelessWidget {
     IconData icon = Icons.arrow_back_rounded,
   }) {
     return OutlinedButton.icon(
-      onPressed: saving ? null : onContinueLater,
+      onPressed: widget.saving ? null : widget.onContinueLater,
       icon: Icon(icon),
       label: Text(label),
     );
@@ -274,10 +306,15 @@ class PartnerApplicationLifecycleActions extends StatelessWidget {
     try {
       final acceptance = await PartnerAgreementAcceptanceDialog.show(
         context,
-        application,
+        widget.application,
       );
       if (acceptance == null || !context.mounted) return;
-      await onSubmitForReview(acceptance);
+      setState(() => _uploadingDocuments = true);
+      final identityDocuments = await _uploadIdentityDocuments();
+      await widget.onSubmitForReview({
+        ...acceptance,
+        'identityDocuments': identityDocuments,
+      });
     } catch (error) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -285,7 +322,137 @@ class PartnerApplicationLifecycleActions extends StatelessWidget {
           content: Text(error.toString().replaceFirst('Bad state: ', '')),
         ),
       );
+    } finally {
+      if (mounted) setState(() => _uploadingDocuments = false);
     }
+  }
+
+  Widget _identityDocumentSection() {
+    const documents = <(String, String)>[
+      ('aadhaarFront', 'Aadhaar card · front'),
+      ('aadhaarBack', 'Aadhaar card · back'),
+      ('addressProof', 'Address proof · not Aadhaar'),
+    ];
+    return Card(
+      color: const Color(0xFFFFF4F8),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Identity documents for review',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Add the front and back of Aadhaar plus one different address proof. Only you and SuiSakhi Admin can view these files.',
+            ),
+            const SizedBox(height: 8),
+            for (final (key, label) in documents)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                leading: Icon(
+                  _identityDocuments.containsKey(key)
+                      ? Icons.check_circle_outline
+                      : Icons.add_a_photo_outlined,
+                  color: _identityDocuments.containsKey(key)
+                      ? Colors.green
+                      : AppColors.primary,
+                ),
+                title: Text(label),
+                subtitle: Text(
+                  _identityDocuments.containsKey(key)
+                      ? 'Photo attached'
+                      : 'Choose a photo or take one',
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: widget.saving || _uploadingDocuments
+                    ? null
+                    : () => _pickIdentityDocument(key, label),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickIdentityDocument(String key, String label) async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take photo'),
+              onTap: () => Navigator.pop(sheetContext, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose from gallery'),
+              onTap: () => Navigator.pop(sheetContext, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    try {
+      final file = await _picker.pickImage(
+        source: source,
+        imageQuality: 92,
+        maxWidth: 2200,
+      );
+      if (file != null && mounted) {
+        setState(() => _identityDocuments[key] = file);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not attach $label. Please retry.')),
+      );
+    }
+  }
+
+  Future<Map<String, String>> _uploadIdentityDocuments() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) throw StateError('Sign in before submitting documents.');
+    final applicationId = widget.application.id;
+    const keys = ['aadhaarFront', 'aadhaarBack', 'addressProof'];
+    final result = <String, String>{};
+    for (final key in keys) {
+      final file = _identityDocuments[key];
+      if (file == null) {
+        throw StateError('Attach all three identity documents.');
+      }
+      final name = switch (key) {
+        'aadhaarFront' => 'aadhaar_front',
+        'aadhaarBack' => 'aadhaar_back',
+        _ => 'address_proof',
+      };
+      final path =
+          'partner_application_documents/$applicationId/${user.uid}/$name';
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) throw StateError('$key photo is empty.');
+      await FirebaseStorageHelpers.putImage(
+        ref: FirebaseStorage.instance.ref(path),
+        bytes: bytes,
+        contentType: FirebaseStorageHelpers.imageContentType(
+          mimeType: file.mimeType,
+          path: file.path,
+        ),
+        customMetadata: {
+          'ownerUid': user.uid,
+          'applicationId': applicationId,
+          'documentType': key,
+        },
+      );
+      result[key] = path;
+    }
+    return result;
   }
 }
 

@@ -45,9 +45,9 @@ class _StoreProductManagementScreenState
       ),
     );
     if (saved == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Store listing saved.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Store listing saved.')));
     }
   }
 
@@ -127,10 +127,7 @@ class _StoreProductManagementScreenState
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 104),
             children: [
-              Text(
-                'Manage your products',
-                style: AppTextStyles.headlineMedium,
-              ),
+              Text('Manage your products', style: AppTextStyles.headlineMedium),
               const SizedBox(height: 6),
               Text(
                 'Add garments, fabrics and accessories to your SuiSakhi store. '
@@ -198,8 +195,7 @@ class _StoreProductManagementScreenState
                   _StoreProductCard(
                     product: product,
                     onEdit: () => _openEditor(product),
-                    onStatusChanged: (status) =>
-                        _setStatus(product, status),
+                    onStatusChanged: (status) => _setStatus(product, status),
                   ),
             ],
           );
@@ -416,8 +412,8 @@ class _StoreProductEditorScreenState extends State<StoreProductEditorScreen> {
   void initState() {
     super.initState();
     final product = widget.product;
-    _categoryCode = product?.categoryCode ??
-        StoreProductCategory.readyToWear.code;
+    _categoryCode =
+        product?.categoryCode ?? StoreProductCategory.readyToWear.code;
     _status = product?.status ?? 'draft';
     _name.text = product?.name ?? '';
     _subcategory.text = product?.subcategory ?? '';
@@ -480,24 +476,25 @@ class _StoreProductEditorScreenState extends State<StoreProductEditorScreen> {
     try {
       final file = await ImagePicker().pickImage(
         source: source,
-        imageQuality: 88,
-        maxWidth: 2000,
+        imageQuality: 82,
+        maxWidth: 1600,
       );
       if (file != null && mounted) {
         setState(() => _newImages[view] = file);
       }
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not select photo: $error')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Could not select photo: $error')));
     }
   }
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     final currentImages = widget.product?.images ?? const <StoreProductImage>[];
-    final hasFront = _newImages.containsKey('front') ||
+    final hasFront =
+        _newImages.containsKey('front') ||
         currentImages.any((image) => image.view == 'front');
     if (_status == 'published' && !hasFront) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -522,8 +519,9 @@ class _StoreProductEditorScreenState extends State<StoreProductEditorScreen> {
       categoryCode: _categoryCode,
       subcategory: _subcategory.text,
       priceInr: price,
-      discountPriceInr:
-          discountText.isEmpty ? null : double.parse(discountText),
+      discountPriceInr: discountText.isEmpty
+          ? null
+          : double.parse(discountText),
       stockQuantity: int.parse(_stock.text.trim()),
       status: _status,
       brandName: _brandName.text,
@@ -548,9 +546,9 @@ class _StoreProductEditorScreenState extends State<StoreProductEditorScreen> {
     } catch (error) {
       if (!mounted) return;
       setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not save listing: $error')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Could not save listing: $error')));
     }
   }
 
@@ -621,10 +619,7 @@ class _StoreProductEditorScreenState extends State<StoreProductEditorScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
           children: [
-            Text(
-              'Listing details',
-              style: AppTextStyles.headlineSmall,
-            ),
+            Text('Listing details', style: AppTextStyles.headlineSmall),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               initialValue: _categoryCode,
@@ -644,7 +639,9 @@ class _StoreProductEditorScreenState extends State<StoreProductEditorScreen> {
                         _categoryCode = value;
                         if (_isFabric) {
                           _minimumQuantity.text =
-                              _minimumQuantity.text.trim().isEmpty ? '1' : _minimumQuantity.text;
+                              _minimumQuantity.text.trim().isEmpty
+                              ? '1'
+                              : _minimumQuantity.text;
                         }
                       });
                     },
@@ -655,7 +652,9 @@ class _StoreProductEditorScreenState extends State<StoreProductEditorScreen> {
             _field(
               _subcategory,
               _isFabric ? 'Fabric type / subcategory' : 'Subcategory',
-              hint: _isFabric ? 'For example, Banarasi silk' : 'For example, Kurti',
+              hint: _isFabric
+                  ? 'For example, Banarasi silk'
+                  : 'For example, Kurti',
               validator: _requiredText,
             ),
             const SizedBox(height: 12),
@@ -741,10 +740,10 @@ class _StoreProductEditorScreenState extends State<StoreProductEditorScreen> {
             Text(
               _isFabric
                   ? 'Add clear fabric photos, including the reverse, texture '
-                      'and border where available. These views can support a '
-                      'future 360° product experience.'
+                        'and border where available. These views can support a '
+                        'future 360° product experience.'
                   : 'Add clear product photos from the front, back and sides. '
-                      'These views can support a future 360° product experience.',
+                        'These views can support a future 360° product experience.',
               style: AppTextStyles.bodySmall.copyWith(
                 color: AppColors.textHint,
               ),
@@ -891,7 +890,9 @@ class _PhotoSlot extends StatelessWidget {
                         ),
                       ),
                       Icon(
-                        hasPhoto ? Icons.edit_outlined : Icons.add_a_photo_outlined,
+                        hasPhoto
+                            ? Icons.edit_outlined
+                            : Icons.add_a_photo_outlined,
                         size: 18,
                         color: Colors.white,
                       ),
@@ -992,7 +993,11 @@ class _MessageState extends StatelessWidget {
       children: [
         Icon(icon, size: 36, color: AppColors.primary),
         const SizedBox(height: 10),
-        Text(title, textAlign: TextAlign.center, style: AppTextStyles.titleMedium),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: AppTextStyles.titleMedium,
+        ),
         const SizedBox(height: 6),
         Text(
           message,

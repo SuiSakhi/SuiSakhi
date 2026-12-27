@@ -74,6 +74,7 @@ class WorkspaceCallable {
     'getTailoringOrderInstructionMediaUrl',
     'listHelpdeskOrders',
     'lookupGarmentCareOrderTag',
+    'lookupTailoringOrderTag',
     'manageBulkQuotation',
     'publishGarmentCareCompletionTemplates',
     'publishGarmentCareInspectionTemplates',

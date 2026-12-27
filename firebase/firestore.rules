@@ -893,8 +893,22 @@ service cloud.firestore {
         && request.resource.data.rejectionReason == null
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status', 'submittedAt', 'updatedAt', 'reviewedAt',
-          'reviewedByUid', 'reviewNotes', 'rejectionReason', 'legalAcceptance'
+          'reviewedByUid', 'reviewNotes', 'rejectionReason', 'legalAcceptance',
+          'identityDocuments'
         ])
+        && request.resource.data.identityDocuments is map
+        && request.resource.data.identityDocuments.keys().hasAll([
+          'aadhaarFront', 'aadhaarBack', 'addressProof'
+        ])
+        && request.resource.data.identityDocuments.keys().hasOnly([
+          'aadhaarFront', 'aadhaarBack', 'addressProof'
+        ])
+        && request.resource.data.identityDocuments.aadhaarFront
+          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/aadhaar_front'
+        && request.resource.data.identityDocuments.aadhaarBack
+          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/aadhaar_back'
+        && request.resource.data.identityDocuments.addressProof
+          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/address_proof'
         && request.resource.data.legalAcceptance.accountId == resource.data.accountId
         && request.resource.data.legalAcceptance.customerProfileId == resource.data.customerProfileId
         && validPartnerLegalAcceptance(

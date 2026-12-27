@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'firebase_storage_helpers.dart';
+
 String customerFabricPreviewViewLabel(String? viewType) {
   switch ((viewType ?? '').trim()) {
     case 'front':
@@ -90,39 +92,43 @@ class CustomerFabricAssetService {
       'customer_fabrics/$customerUid/$scopeType/$scopeId/$assetId',
     );
     final photoType = selection.fabricPhoto.mimeType ?? 'image/jpeg';
-    final photoExt = photoType == 'image/png' ? 'png' : 'jpg';
+    final photoExt = _imageExtension(photoType);
     final photoRef = root.child('fabric_photo.$photoExt');
 
-    await photoRef.putData(
-      originalBytes,
-      SettableMetadata(
-        contentType: photoType,
-        customMetadata: {
-          'assetRole': 'customerFabricPhoto',
-          'designId': selection.designId,
-          'catalogueVersionId': selection.catalogueVersionId,
-        },
-      ),
+    final photoUrl = await FirebaseStorageHelpers.putImageGetDownloadUrl(
+      ref: photoRef,
+      bytes: originalBytes,
+      contentType: photoType,
+      customMetadata: {
+        'assetRole': 'customerFabricPhoto',
+        'designId': selection.designId,
+        'catalogueVersionId': selection.catalogueVersionId,
+      },
     );
+    if (photoUrl == null || photoUrl.isEmpty) {
+      throw StateError('The fabric photo could not be uploaded.');
+    }
     final previewAssets = <Map<String, dynamic>>[];
     try {
       for (var index = 0; index < previews.length; index++) {
         final preview = previews[index];
-        final extension = preview.mimeType == 'image/jpeg' ? 'jpg' : 'png';
+        final extension = _imageExtension(preview.mimeType);
         final view = _safeViewName(preview.viewType, index);
         final previewRef = root.child('selected_preview_$view.$extension');
-        await previewRef.putData(
-          preview.bytes,
-          SettableMetadata(
-            contentType: preview.mimeType,
-            customMetadata: {
-              'assetRole': 'selectedFabricPreview',
-              'designId': selection.designId,
-              'catalogueVersionId': selection.catalogueVersionId,
-              'viewType': preview.viewType,
-            },
-          ),
+        final previewUrl = await FirebaseStorageHelpers.putImageGetDownloadUrl(
+          ref: previewRef,
+          bytes: preview.bytes,
+          contentType: preview.mimeType,
+          customMetadata: {
+            'assetRole': 'selectedFabricPreview',
+            'designId': selection.designId,
+            'catalogueVersionId': selection.catalogueVersionId,
+            'viewType': preview.viewType,
+          },
         );
+        if (previewUrl == null || previewUrl.isEmpty) {
+          throw StateError('A selected fabric preview could not be uploaded.');
+        }
         previewAssets.add({
           'storagePath': previewRef.fullPath,
           'contentType': preview.mimeType,
@@ -209,19 +215,21 @@ class CustomerFabricAssetService {
           contentType =
               (await source.getMetadata()).contentType ?? 'image/jpeg';
         }
-        final extension = contentType == 'image/png' ? 'png' : 'jpg';
+        final extension = _imageExtension(contentType);
         final target = root.child('fabric_photo.$extension');
-        await target.putData(
-          bytes,
-          SettableMetadata(
-            contentType: contentType,
-            customMetadata: {
-              'assetRole': 'customerFabricPhoto',
-              'sourceWishlistItemId':
-                  savedAssets['wishlistItemId']?.toString() ?? '',
-            },
-          ),
+        final targetUrl = await FirebaseStorageHelpers.putImageGetDownloadUrl(
+          ref: target,
+          bytes: bytes,
+          contentType: contentType,
+          customMetadata: {
+            'assetRole': 'customerFabricPhoto',
+            'sourceWishlistItemId':
+                savedAssets['wishlistItemId']?.toString() ?? '',
+          },
         );
+        if (targetUrl == null || targetUrl.isEmpty) {
+          throw StateError('The saved fabric photo could not be copied.');
+        }
         uploadedPaths.add(target.fullPath);
         copiedPhoto = {
           'storagePath': target.fullPath,
@@ -243,26 +251,28 @@ class CustomerFabricAssetService {
             preview['contentType']?.toString() ??
             (await source.getMetadata()).contentType ??
             'image/png';
-        final extension = contentType == 'image/jpeg' ? 'jpg' : 'png';
+        final extension = _imageExtension(contentType);
         final viewType = preview['viewType']?.toString() ?? 'view_${index + 1}';
         final target = root.child(
           'selected_preview_${_safeViewName(viewType, index)}.$extension',
         );
-        await target.putData(
-          bytes,
-          SettableMetadata(
-            contentType: contentType,
-            customMetadata: {
-              'assetRole': 'selectedFabricPreview',
-              'designId': savedAssets['designId']?.toString() ?? '',
-              'catalogueVersionId':
-                  savedAssets['catalogueVersionId']?.toString() ?? '',
-              'viewType': viewType,
-              'sourceWishlistItemId':
-                  savedAssets['wishlistItemId']?.toString() ?? '',
-            },
-          ),
+        final targetUrl = await FirebaseStorageHelpers.putImageGetDownloadUrl(
+          ref: target,
+          bytes: bytes,
+          contentType: contentType,
+          customMetadata: {
+            'assetRole': 'selectedFabricPreview',
+            'designId': savedAssets['designId']?.toString() ?? '',
+            'catalogueVersionId':
+                savedAssets['catalogueVersionId']?.toString() ?? '',
+            'viewType': viewType,
+            'sourceWishlistItemId':
+                savedAssets['wishlistItemId']?.toString() ?? '',
+          },
         );
+        if (targetUrl == null || targetUrl.isEmpty) {
+          throw StateError('A saved fabric preview could not be copied.');
+        }
         uploadedPaths.add(target.fullPath);
         copiedPreviews.add({
           'storagePath': target.fullPath,
@@ -326,3 +336,12 @@ class CustomerFabricAssetService {
     return normalized.isEmpty ? 'view_${index + 1}' : normalized;
   }
 }
+
+String _imageExtension(String contentType) =>
+    switch (contentType.toLowerCase()) {
+      'image/png' => 'png',
+      'image/webp' => 'webp',
+      'image/heic' => 'heic',
+      'image/heif' => 'heif',
+      _ => 'jpg',
+    };

@@ -460,13 +460,14 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
         children: [
           Image.asset('assets/images/bulk_request_hero.png', fit: BoxFit.fill),
           Positioned(
-            left: -8,
+            left: 0,
             top: 0,
-            child: IconButton(
-              tooltip: 'Back',
-              onPressed: () => context.pop(),
-              color: _bulkPink,
-              icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 21),
+            width: 72,
+            height: 72,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => context.pop(),
+              child: const SizedBox.expand(),
             ),
           ),
         ],

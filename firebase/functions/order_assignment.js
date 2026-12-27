@@ -1065,6 +1065,51 @@ async function ensureCustomerOrderTrackingId(data, context) {
     : {orderId: orderIds[0], orderTrackingId: references[orderIds[0]]};
 }
 
+async function lookupTailoringOrderTag(data, context) {
+  if (!context.auth) {
+    throw new functions.https.HttpsError("unauthenticated", "Sign in to open this order tag.");
+  }
+  const trackingId = text(data && data.orderNumber);
+  if (!/^[A-Za-z0-9-]{6,40}$/.test(trackingId)) {
+    throw new functions.https.HttpsError("invalid-argument", "The order tag is invalid.");
+  }
+  const tracking = await db.collection("order_tracking_codes").doc(trackingId).get();
+  const orderId = tracking.exists ? text(tracking.get("orderId")) : "";
+  if (!orderId) throw new functions.https.HttpsError("not-found", "Order was not found.");
+  const orderSnapshot = await db.collection("orders").doc(orderId).get();
+  if (!orderSnapshot.exists) throw new functions.https.HttpsError("not-found", "Order was not found.");
+  const order = orderSnapshot.data() || {};
+  const uid = context.auth.uid;
+  let authorized = text(order.customerId || order.customerUid) === uid;
+  const phone = text(context.auth.token && context.auth.token.phone_number).replace(/\s+/g, "");
+  if (!authorized && phone) {
+    const accountMatches = await db.collection("accounts")
+        .where("mobileE164", "==", phone).limit(1).get();
+    const accountId = accountMatches.empty ? "" : accountMatches.docs[0].id;
+    authorized = Boolean(accountId) && [
+      order.assignedTailorAccountId,
+      order.measurementPartnerAccountId,
+      order.inboundPickupPartnerAccountId,
+      order.outboundHandoverPartnerAccountId,
+      order.deliveryPartnerAccountId,
+    ].map(text).includes(accountId);
+  }
+  if (!authorized) {
+    throw new functions.https.HttpsError("permission-denied", "This order tag is not available to this account.");
+  }
+  const publicFields = [
+    "clientName", "customerPhone", "deliveryPincode", "designTemplateTitle",
+    "fabricChoice", "status", "dressType", "deliveryAddress", "orderTrackingId",
+  ];
+  return {
+    kind: "tailoring",
+    orderId,
+    orderNumber: text(order.orderTrackingId) || trackingId,
+    ...Object.fromEntries(publicFields.filter((key) => order[key] !== undefined)
+        .map((key) => [key, order[key]])),
+  };
+}
+
 async function releaseHeldReservation(transaction, reservationSnapshot) {
   if (!reservationSnapshot.exists || !["held", "accepted"].includes(reservationSnapshot.get("status"))) return;
   const reservation = reservationSnapshot.data();
@@ -6261,6 +6306,7 @@ exports.submitMeasurementPartnerMeasurements = functions.https.onCall(submitMeas
 exports.getCustomerOrderPartnerContacts = functions.https.onCall(getCustomerOrderPartnerContacts);
 exports.getCustomerOrderDeliveryPin = functions.https.onCall(getCustomerOrderDeliveryPin);
 exports.ensureCustomerOrderTrackingId = functions.https.onCall(ensureCustomerOrderTrackingId);
+exports.lookupTailoringOrderTag = functions.https.onCall(lookupTailoringOrderTag);
 exports.saveTailorGarmentRecord = functions.https.onCall(saveTailorGarmentRecord);
 exports.getGarmentRecordShareLink = functions.https.onCall(getGarmentRecordShareLink);
 exports.viewPublicGarmentRecord = functions.https.onRequest(viewPublicGarmentRecord);

@@ -2,7 +2,9 @@ import '../../services/workspace_callable.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:go_router/go_router.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -1085,6 +1087,8 @@ class _MeasurementAssignmentCardState
       context: context,
       builder: (_) => _MeasurementSubmissionDialog(
         orderId: orderId,
+        accountId: accountId,
+        profileId: profileId,
         criteria: _measurementCriteria,
         dressType: _text('dressType', 'Garment'),
       ),
@@ -1618,11 +1622,15 @@ class _MeasurementSubmissionDraft {
 class _MeasurementSubmissionDialog extends StatefulWidget {
   const _MeasurementSubmissionDialog({
     required this.orderId,
+    required this.accountId,
+    required this.profileId,
     required this.criteria,
     required this.dressType,
   });
 
   final String orderId;
+  final String accountId;
+  final String profileId;
   final List<String> criteria;
   final String dressType;
 
@@ -1637,8 +1645,10 @@ class _MeasurementSubmissionDialogState
   late final TextEditingController _noteController;
   String _measurementUnit = 'in';
   XFile? _notePhoto;
+  String? _notePhotoPath;
   bool _busy = false;
   String? _photoError;
+  String? _photoStatus;
 
   Set<int> get _recommended =>
       GarmentMeasurementCatalog.recommendedNumbers(widget.dressType);
@@ -1682,6 +1692,7 @@ class _MeasurementSubmissionDialogState
     setState(() {
       _busy = true;
       _photoError = null;
+      _photoStatus = null;
     });
     try {
       final photo = await ImagePicker().pickImage(
@@ -1689,7 +1700,13 @@ class _MeasurementSubmissionDialogState
         imageQuality: 82,
         maxWidth: 1600,
       );
-      if (mounted && photo != null) setState(() => _notePhoto = photo);
+      if (mounted && photo != null) {
+        setState(() {
+          _notePhoto = photo;
+          _notePhotoPath = null;
+          _photoStatus = null;
+        });
+      }
     } catch (_) {
       if (mounted) {
         setState(
@@ -1701,6 +1718,75 @@ class _MeasurementSubmissionDialogState
     }
   }
 
+  Future<void> _recognizeHandwrittenMeasurements() async {
+    final photo = _notePhoto;
+    if (_busy || photo == null) return;
+    if (kIsWeb) {
+      setState(
+        () => _photoError =
+            'On-device note reading is available in the Android and iOS app.',
+      );
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _photoError = null;
+      _photoStatus = null;
+    });
+    final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
+    try {
+      final recognized = await recognizer.processImage(
+        InputImage.fromFilePath(photo.path),
+      );
+      final suggestions = _parseHandwrittenMeasurements(recognized.text);
+      var filled = 0;
+      for (final criterion in widget.criteria) {
+        final number = GarmentMeasurementCatalog.forKey(criterion)?.number;
+        final value = number == null ? null : suggestions[number];
+        if (value != null && _controllers[criterion]!.text.trim().isEmpty) {
+          _controllers[criterion]!.text = value.toString();
+          filled++;
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _measurementUnit = 'in';
+          _photoStatus = filled == 0
+              ? 'No measurement values were recognized. Enter them manually and keep the photo attached.'
+              : 'Added $filled measurement suggestions in inches. Check every value against the photo before sending.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _photoError =
+              'Could not read this note on the device. Enter measurements manually; the photo will still be shared with the Tailor.',
+        );
+      }
+    } finally {
+      await recognizer.close();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Map<int, double> _parseHandwrittenMeasurements(String recognizedText) {
+    final result = <int, double>{};
+    for (final line in recognizedText.split(RegExp(r'\r?\n'))) {
+      final row = RegExp(r'^\s*(\d{1,2})\s*[.)·:-]?\s+(.+)$').firstMatch(line);
+      if (row == null) continue;
+      final number = int.tryParse(row.group(1) ?? '');
+      if (number == null || number < 1 || number > 22) continue;
+      final values = RegExp(r'\b(\d{1,3}(?:[.,]\d{1,2})?)\b')
+          .allMatches(row.group(2) ?? '')
+          .map((match) => double.tryParse(match.group(1)!.replaceAll(',', '.')))
+          .whereType<double>()
+          .where((value) => value > 0 && value <= 200)
+          .toList(growable: false);
+      if (values.isNotEmpty) result[number] = values.last;
+    }
+    return result;
+  }
+
   Future<void> _submit() async {
     if (!_canSubmit || _busy) return;
     String? photoPath;
@@ -1710,11 +1796,13 @@ class _MeasurementSubmissionDialogState
     });
     try {
       if (_notePhoto != null) {
-        photoPath = await OrderPickupPhotoService.upload(
-          orderId: widget.orderId,
-          file: _notePhoto!,
-          measurementNote: true,
-        );
+        photoPath =
+            _notePhotoPath ??
+            await OrderPickupPhotoService.upload(
+              orderId: widget.orderId,
+              file: _notePhoto!,
+              measurementNote: true,
+            );
       }
     } catch (_) {
       if (mounted) {
@@ -1759,20 +1847,11 @@ class _MeasurementSubmissionDialogState
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Universal Women’s Measurement Chart · ${widget.dressType}\nEnter only measurements collected for this garment. Every field is optional; you can submit with all measurements blank and add a note if useful. Centimeters are preferred. Keep the tape horizontal for circumferences and vertical for lengths; the Tailor confirms the final fit.',
+                'Universal Women’s Measurement Chart · ${widget.dressType}\nEnter measurements in inches. Every field is optional; you can submit with measurements and a note. Keep the tape horizontal for circumferences and vertical for lengths; the Tailor confirms the final fit.',
                 style: AppTextStyles.bodySmall,
               ),
               const SizedBox(height: 12),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'in', label: Text('Inches')),
-                  ButtonSegment(value: 'cm', label: Text('Centimeters')),
-                ],
-                selected: {_measurementUnit},
-                onSelectionChanged: (selection) {
-                  setState(() => _measurementUnit = selection.first);
-                },
-              ),
+              const Text('Measurement unit · inches'),
               const SizedBox(height: 12),
               Text(
                 'Measurements 1–22 · all optional. Suggested fields for ${widget.dressType} are marked.',
@@ -1797,16 +1876,33 @@ class _MeasurementSubmissionDialogState
                         : () => _pickNotePhoto(ImageSource.gallery),
                     child: const Text('Choose from gallery'),
                   ),
-                  if (_notePhoto != null)
+                  if (_notePhoto != null) ...[
+                    TextButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : _recognizeHandwrittenMeasurements,
+                      icon: const Icon(Icons.document_scanner_outlined),
+                      label: const Text('Read note on this device'),
+                    ),
                     TextButton(
                       onPressed: _busy
                           ? null
-                          : () => setState(() => _notePhoto = null),
+                          : () => setState(() {
+                              _notePhoto = null;
+                              _notePhotoPath = null;
+                              _photoStatus = null;
+                            }),
                       child: const Text('Remove photo'),
                     ),
+                  ],
                 ],
               ),
               if (_notePhoto != null) const Text('Note photo attached'),
+              if (_photoStatus != null)
+                Text(
+                  _photoStatus!,
+                  style: const TextStyle(color: Color(0xFF2E7D32)),
+                ),
               if (_photoError != null)
                 Text(
                   _photoError!,

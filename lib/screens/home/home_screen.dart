@@ -43,6 +43,18 @@ class _GarmentCareOrderNotice {
   final DateTime updatedAt;
 }
 
+class _SpecialOrderNotice {
+  const _SpecialOrderNotice({
+    required this.title,
+    required this.message,
+    required this.updatedAt,
+  });
+
+  final String title;
+  final String message;
+  final DateTime updatedAt;
+}
+
 String _garmentCareHandoverNotice(Map<String, dynamic> orderData) {
   final address = orderData['pickupAddressSnapshot'];
   final addressData = address is Map
@@ -63,136 +75,165 @@ void _showHomeNotificationsSheet(
   List<OrderDashboardAlert> alerts,
   List<_GarmentCarePaymentNotice> carePaymentNotices,
   List<_GarmentCareOrderNotice> careOrderNotices,
+  List<_SpecialOrderNotice> specialOrderNotices,
 ) {
-  final visibleCareNotices = carePaymentNotices.take(4).toList(growable: false);
-  var remaining = 4 - visibleCareNotices.length;
-  final visibleCareOrderNotices = careOrderNotices
-      .where(
-        (notice) => !visibleCareNotices.any(
-          (payment) => payment.orderId == notice.orderId,
-        ),
-      )
-      .take(remaining > 0 ? remaining : 0)
-      .toList(growable: false);
-  remaining -= visibleCareOrderNotices.length;
-  final visibleAlerts = alerts
-      .take(remaining > 0 ? remaining : 0)
-      .toList(growable: false);
   showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     showDragHandle: true,
     backgroundColor: AppColors.surface,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
-    builder: (ctx) => SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 8, 24, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(
-              Icons.notifications_active_outlined,
-              size: 42,
-              color: AppColors.primary,
-            ),
-            const SizedBox(height: 12),
-            Text('Notifications', style: AppTextStyles.titleLarge),
-            const SizedBox(height: 8),
-            if (alerts.isEmpty &&
-                carePaymentNotices.isEmpty &&
-                careOrderNotices.isEmpty)
-              Text(
-                'You’re all caught up. Order updates will appear here.',
-                style: AppTextStyles.bodyMedium.copyWith(
-                  color: AppColors.textSecondary,
+    builder: (ctx) {
+      final hasNotices =
+          alerts.isNotEmpty ||
+          carePaymentNotices.isNotEmpty ||
+          careOrderNotices.isNotEmpty ||
+          specialOrderNotices.isNotEmpty;
+      return SafeArea(
+        child: SizedBox(
+          height: MediaQuery.sizeOf(ctx).height * 0.82,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+            child: Column(
+              children: [
+                const Icon(
+                  Icons.notifications_active_outlined,
+                  size: 42,
+                  color: AppColors.primary,
                 ),
-                textAlign: TextAlign.center,
-              )
-            else
-              for (final notice in visibleCareNotices)
-                Card(
-                  color: const Color(0xFFFFF2F7),
-                  child: ListTile(
-                    leading: const Icon(
-                      Icons.local_laundry_service_outlined,
-                      color: AppColors.primary,
-                    ),
-                    title: const Text('Garment Care payment is due'),
-                    subtitle: Text(
-                      'Order ${notice.orderNumber} · ₹${notice.amountDue.toStringAsFixed(0)} ready to pay',
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      context.push(
-                        '/garment-care/orders/${Uri.encodeComponent(notice.orderId)}',
-                      );
-                    },
-                  ),
-                ),
-            for (final notice in visibleCareOrderNotices)
-              Card(
-                color: const Color(0xFFFFF2F7),
-                child: ListTile(
-                  leading: const Icon(
-                    Icons.local_laundry_service_outlined,
-                    color: AppColors.primary,
-                  ),
-                  title: Text(notice.title),
-                  subtitle: Text(
-                    'Order ${notice.orderNumber} · ${notice.message}',
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    context.push(
-                      '/garment-care/orders/${Uri.encodeComponent(notice.orderId)}',
-                    );
-                  },
-                ),
-              ),
-            for (final alert in visibleAlerts)
-              Card(
-                color: const Color(0xFFFFF2F7),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ListTile(
-                      leading: const Icon(
-                        Icons.checkroom_outlined,
-                        color: AppColors.primary,
-                      ),
-                      title: Text(alert.title),
-                      subtitle: Text(
-                        alert.requiresHandoverPin
-                            ? 'Order ${customerDeliveryOrderReference(alert.order)} · ${customerDeliveryOrderDescription(alert.order)}\n${alert.message}'
-                            : alert.message,
-                      ),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        context.push(
-                          alert.isTailorMessage
-                              ? '/customer-orders?tab=active'
-                              : '/customer-orders?tab=alerts',
-                        );
-                      },
-                    ),
-                    if (alert.requiresHandoverPin)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                        child: _TailoringHandoverPinNotice(
-                          orderId: alert.order.id,
+                const SizedBox(height: 12),
+                Text('Notifications', style: AppTextStyles.titleLarge),
+                const SizedBox(height: 8),
+                if (!hasNotices)
+                  Expanded(
+                    child: Center(
+                      child: Text(
+                        'You’re all caught up. Order updates will appear here.',
+                        style: AppTextStyles.bodyMedium.copyWith(
+                          color: AppColors.textSecondary,
                         ),
+                        textAlign: TextAlign.center,
                       ),
-                  ],
-                ),
-              ),
-          ],
+                    ),
+                  )
+                else
+                  Expanded(
+                    child: ListView(
+                      children: [
+                        for (final notice in carePaymentNotices)
+                          Card(
+                            color: const Color(0xFFFFF2F7),
+                            child: ListTile(
+                              leading: const Icon(
+                                Icons.local_laundry_service_outlined,
+                                color: AppColors.primary,
+                              ),
+                              title: const Text('Garment Care payment is due'),
+                              subtitle: Text(
+                                'Order ${notice.orderNumber} · ₹${notice.amountDue.toStringAsFixed(0)} ready to pay',
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                context.push(
+                                  '/garment-care/orders/${Uri.encodeComponent(notice.orderId)}',
+                                );
+                              },
+                            ),
+                          ),
+                        for (final notice in careOrderNotices)
+                          Card(
+                            color: const Color(0xFFFFF2F7),
+                            child: ListTile(
+                              leading: const Icon(
+                                Icons.local_laundry_service_outlined,
+                                color: AppColors.primary,
+                              ),
+                              title: Text(notice.title),
+                              subtitle: Text(
+                                'Order ${notice.orderNumber} · ${notice.message}',
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                context.push(
+                                  '/garment-care/orders/${Uri.encodeComponent(notice.orderId)}',
+                                );
+                              },
+                            ),
+                          ),
+                        for (final notice in specialOrderNotices)
+                          Card(
+                            color: const Color(0xFFFFF2F7),
+                            child: ListTile(
+                              leading: const Icon(
+                                Icons.groups_outlined,
+                                color: AppColors.primary,
+                              ),
+                              title: Text(notice.title),
+                              subtitle: Text(notice.message),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: () {
+                                Navigator.pop(ctx);
+                                context.push('/special-orders');
+                              },
+                            ),
+                          ),
+                        for (final alert in alerts)
+                          Card(
+                            color: const Color(0xFFFFF2F7),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ListTile(
+                                  leading: const Icon(
+                                    Icons.checkroom_outlined,
+                                    color: AppColors.primary,
+                                  ),
+                                  title: Text(alert.title),
+                                  subtitle: Text(
+                                    alert.requiresHandoverPin
+                                        ? 'Order ${customerDeliveryOrderReference(alert.order)} · ${customerDeliveryOrderDescription(alert.order)}\n${alert.message}'
+                                        : alert.message,
+                                  ),
+                                  trailing: const Icon(
+                                    Icons.chevron_right_rounded,
+                                  ),
+                                  onTap: () {
+                                    Navigator.pop(ctx);
+                                    context.push(
+                                      alert.isTailorMessage
+                                          ? '/customer-orders?tab=active'
+                                          : '/customer-orders?tab=alerts',
+                                    );
+                                  },
+                                ),
+                                if (alert.requiresHandoverPin)
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      16,
+                                      0,
+                                      16,
+                                      12,
+                                    ),
+                                    child: _TailoringHandoverPinNotice(
+                                      orderId: alert.order.id,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }
 
@@ -357,9 +398,12 @@ class _HomeContentState extends State<_HomeContent> {
   _careInvoicesSubscription;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
   _careOrdersSubscription;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>?
+  _specialOrdersSubscription;
   List<OrderDashboardAlert> _alerts = const [];
   List<_GarmentCarePaymentNotice> _carePaymentNotices = const [];
   List<_GarmentCareOrderNotice> _careOrderNotices = const [];
+  List<_SpecialOrderNotice> _specialOrderNotices = const [];
 
   @override
   void initState() {
@@ -525,6 +569,64 @@ class _HomeContentState extends State<_HomeContent> {
             if (mounted) setState(() => _carePaymentNotices = const []);
           },
         );
+    _specialOrdersSubscription = FirebaseFirestore.instance
+        .collection('support_tickets')
+        .where('customerUid', isEqualTo: uid)
+        .snapshots()
+        .listen(
+          (snapshot) {
+            if (!mounted) return;
+            final notices =
+                snapshot.docs
+                    .map((doc) {
+                      final data = doc.data();
+                      final type = data['requestType']?.toString() ?? '';
+                      if (!const {
+                        'bulk_order',
+                        'special_order',
+                        'dress_rental',
+                      }.contains(type)) {
+                        return null;
+                      }
+                      final status =
+                          data['status']?.toString().trim() ?? 'Open';
+                      if (const {
+                        'closed',
+                        'resolved',
+                      }.contains(status.toLowerCase())) {
+                        return null;
+                      }
+                      final updated = data['updatedAt'];
+                      final updatedAt = updated is Timestamp
+                          ? updated.toDate()
+                          : DateTime.fromMillisecondsSinceEpoch(0);
+                      final response =
+                          data['response']?.toString().trim() ?? '';
+                      final requestNumber = data['requestNumber']
+                          ?.toString()
+                          .trim();
+                      final label = type == 'dress_rental'
+                          ? 'Rental request'
+                          : 'Bulk order request';
+                      return _SpecialOrderNotice(
+                        title: response.isEmpty
+                            ? '$label · $status'
+                            : 'Quotation/update received',
+                        message: response.isEmpty
+                            ? 'Request ${requestNumber?.isNotEmpty == true ? requestNumber : doc.id} · Open Special Orders to follow up.'
+                            : 'Request ${requestNumber?.isNotEmpty == true ? requestNumber : doc.id} · SuiSakhi shared an update. Open Special Orders to review it.',
+                        updatedAt: updatedAt,
+                      );
+                    })
+                    .whereType<_SpecialOrderNotice>()
+                    .toList()
+                  ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+            setState(() => _specialOrderNotices = notices);
+          },
+          onError: (_) {
+            if (mounted) setState(() => _specialOrderNotices = const []);
+          },
+        );
   }
 
   @override
@@ -532,6 +634,7 @@ class _HomeContentState extends State<_HomeContent> {
     _ordersSubscription?.cancel();
     _careInvoicesSubscription?.cancel();
     _careOrdersSubscription?.cancel();
+    _specialOrdersSubscription?.cancel();
     super.dispose();
   }
 
@@ -549,6 +652,7 @@ class _HomeContentState extends State<_HomeContent> {
               _alerts,
               _carePaymentNotices,
               _careOrderNotices,
+              _specialOrderNotices,
             ),
             for (final notice in _carePaymentNotices)
               Padding(
@@ -587,6 +691,7 @@ class _HomeContentState extends State<_HomeContent> {
     List<OrderDashboardAlert> alerts,
     List<_GarmentCarePaymentNotice> carePaymentNotices,
     List<_GarmentCareOrderNotice> careOrderNotices,
+    List<_SpecialOrderNotice> specialOrderNotices,
   ) {
     return Container(
       padding: const EdgeInsets.all(18),
@@ -651,12 +756,14 @@ class _HomeContentState extends State<_HomeContent> {
                 notificationCount:
                     alerts.length +
                     carePaymentNotices.length +
-                    careOrderNotices.length,
+                    careOrderNotices.length +
+                    specialOrderNotices.length,
                 onTap: () => _showHomeNotificationsSheet(
                   context,
                   alerts,
                   carePaymentNotices,
                   careOrderNotices,
+                  specialOrderNotices,
                 ),
               ),
               const SizedBox(width: 8),

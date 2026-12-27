@@ -70,6 +70,7 @@ const OPERATIONS = new Set([
   "getTailoringOrderInstructionMediaUrl",
   "listHelpdeskOrders",
   "lookupGarmentCareOrderTag",
+  "lookupTailoringOrderTag",
   "manageBulkQuotation",
   "publishGarmentCareCompletionTemplates",
   "publishGarmentCareInspectionTemplates",

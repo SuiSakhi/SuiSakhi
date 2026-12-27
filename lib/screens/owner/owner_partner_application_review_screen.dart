@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/constants/app_colors.dart';
@@ -55,7 +56,7 @@ class OwnerPartnerApplicationReviewScreen extends StatelessWidget {
 
           final application = PartnerApplication.fromDoc(document);
 
-          return _buildReviewContent(context, application);
+          return _buildReviewContent(context, application, document.data()!);
         },
       ),
     );
@@ -64,6 +65,7 @@ class OwnerPartnerApplicationReviewScreen extends StatelessWidget {
   Widget _buildReviewContent(
     BuildContext context,
     PartnerApplication application,
+    Map<String, dynamic> applicationData,
   ) {
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -72,6 +74,9 @@ class OwnerPartnerApplicationReviewScreen extends StatelessWidget {
         const SizedBox(height: 18),
 
         _buildApplicantDetails(application),
+        const SizedBox(height: 18),
+
+        _buildIdentityDocuments(applicationData['identityDocuments']),
         const SizedBox(height: 18),
 
         _buildLegalAcceptance(application),
@@ -103,6 +108,36 @@ class OwnerPartnerApplicationReviewScreen extends StatelessWidget {
 
         _buildReviewActions(context, application),
         const SizedBox(height: 28),
+      ],
+    );
+  }
+
+  Widget _buildIdentityDocuments(Object? rawDocuments) {
+    final documents = rawDocuments is Map
+        ? Map<String, dynamic>.from(rawDocuments)
+        : const <String, dynamic>{};
+    const items = <(String, String)>[
+      ('aadhaarFront', 'Aadhaar card · front'),
+      ('aadhaarBack', 'Aadhaar card · back'),
+      ('addressProof', 'Additional address proof'),
+    ];
+
+    return _ReviewSection(
+      title: 'Identity Documents',
+      icon: Icons.verified_user_outlined,
+      children: [
+        Text(
+          'Private documents are visible only to the applicant and configured SuiSakhi Admin reviewers.',
+          style: AppTextStyles.bodySmall.copyWith(
+            color: AppColors.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 12),
+        for (final (key, label) in items)
+          _IdentityDocumentPreview(
+            label: label,
+            storagePath: documents[key]?.toString() ?? '',
+          ),
       ],
     );
   }
@@ -196,7 +231,10 @@ class OwnerPartnerApplicationReviewScreen extends StatelessWidget {
           label: 'Partner type',
           value: _partnerTypeLabel(application.partnerType),
         ),
-        _ReviewDetail(label: application.submittedAt == null ? 'Last updated' : 'Submitted', value: _formatDateTime(submittedAt)),
+        _ReviewDetail(
+          label: application.submittedAt == null ? 'Last updated' : 'Submitted',
+          value: _formatDateTime(submittedAt),
+        ),
 
         if (application.status == PartnerApplicationStatus.rejected &&
             application.rejectionReason?.trim().isNotEmpty == true)
@@ -2212,6 +2250,69 @@ class _ReviewSection extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           ...children,
+        ],
+      ),
+    );
+  }
+}
+
+class _IdentityDocumentPreview extends StatelessWidget {
+  const _IdentityDocumentPreview({
+    required this.label,
+    required this.storagePath,
+  });
+
+  final String label;
+  final String storagePath;
+
+  @override
+  Widget build(BuildContext context) {
+    if (storagePath.trim().isEmpty) {
+      return ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.image_not_supported_outlined),
+        title: Text(label),
+        subtitle: const Text('Not provided'),
+      );
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.image_outlined),
+            title: Text(label),
+            subtitle: const Text('Private application document'),
+          ),
+          FutureBuilder<String>(
+            future: FirebaseStorage.instance.ref(storagePath).getDownloadURL(),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const SizedBox(
+                  height: 160,
+                  child: Center(child: CircularProgressIndicator()),
+                );
+              }
+              if (snapshot.hasError || !snapshot.hasData) {
+                return const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Could not open this private document.'),
+                );
+              }
+              return Image.network(
+                snapshot.data!,
+                height: 260,
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) => const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Could not display this private document.'),
+                ),
+              );
+            },
+          ),
         ],
       ),
     );
