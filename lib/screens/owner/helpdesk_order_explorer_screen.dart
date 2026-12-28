@@ -147,7 +147,7 @@ class _HelpdeskOrderExplorerScreenState
           'permission-denied' =>
             'Configured Helpdesk access is required to view customer orders.',
           'unauthenticated' =>
-            'Your sign-in session is unavailable. Sign in again, then retry.',
+            'SuiSakhi could not verify your app session. Sign in again inside the app, then retry.',
           _ => 'Could not load orders. ${error.message ?? 'Please retry.'}',
         };
       });

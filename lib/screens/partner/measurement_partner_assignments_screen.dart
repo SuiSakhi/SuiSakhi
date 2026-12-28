@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/garment_measurement_catalog.dart';
+import '../../core/handwritten_measurement_parser.dart';
 import '../../core/order_measurement_templates.dart';
 import '../../core/partner_task_visibility.dart';
 import '../../services/order_lifecycle_service.dart';
@@ -1126,6 +1127,7 @@ class _MeasurementAssignmentCardState
         profileId: profileId,
         criteria: _measurementCriteria,
         dressType: _text('dressType', 'Garment'),
+        templateContext: _measurementTemplateContext,
       ),
     );
     if (draft == null || !context.mounted) return;
@@ -1672,6 +1674,7 @@ class _MeasurementSubmissionDialog extends StatefulWidget {
     required this.profileId,
     required this.criteria,
     required this.dressType,
+    required this.templateContext,
   });
 
   final String orderId;
@@ -1679,6 +1682,7 @@ class _MeasurementSubmissionDialog extends StatefulWidget {
   final String profileId;
   final List<String> criteria;
   final String dressType;
+  final OrderMeasurementTemplateContext templateContext;
 
   @override
   State<_MeasurementSubmissionDialog> createState() =>
@@ -1784,7 +1788,7 @@ class _MeasurementSubmissionDialogState
       final recognized = await recognizer.processImage(
         InputImage.fromFilePath(photo.path),
       );
-      final suggestions = _parseHandwrittenMeasurements(recognized.text);
+      final suggestions = HandwrittenMeasurementParser.parse(recognized.text);
       var filled = 0;
       for (final criterion in widget.criteria) {
         final number = GarmentMeasurementCatalog.forKey(criterion)?.number;
@@ -1815,22 +1819,22 @@ class _MeasurementSubmissionDialogState
     }
   }
 
-  Map<int, double> _parseHandwrittenMeasurements(String recognizedText) {
-    final result = <int, double>{};
-    for (final line in recognizedText.split(RegExp(r'\r?\n'))) {
-      final row = RegExp(r'^\s*(\d{1,2})\s*[.)·:-]?\s+(.+)$').firstMatch(line);
-      if (row == null) continue;
-      final number = int.tryParse(row.group(1) ?? '');
-      if (number == null || number < 1 || number > 22) continue;
-      final values = RegExp(r'\b(\d{1,3}(?:[.,]\d{1,2})?)\b')
-          .allMatches(row.group(2) ?? '')
-          .map((match) => double.tryParse(match.group(1)!.replaceAll(',', '.')))
-          .whereType<double>()
-          .where((value) => value > 0 && value <= 200)
-          .toList(growable: false);
-      if (values.isNotEmpty) result[number] = values.last;
+  Future<void> _openMeasurementSheet() async {
+    try {
+      final catalog = await OrderMeasurementTemplateCatalog.load();
+      final template = catalog.resolve(widget.templateContext);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) =>
+            OrderMeasurementTemplatePreviewDialog(template: template),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open the measurement sheet.')),
+      );
     }
-    return result;
   }
 
   Future<void> _submit() async {
@@ -1907,6 +1911,18 @@ class _MeasurementSubmissionDialogState
                 'Universal Women’s Measurement Chart · ${widget.dressType}\nEnter measurements in inches. Every field is optional; you can submit with measurements and a note. Keep the tape horizontal for circumferences and vertical for lengths; the Tailor confirms the final fit.',
                 style: AppTextStyles.bodySmall,
               ),
+              if (orderMeasurementTemplatePreviewEnabled) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _openMeasurementSheet,
+                  icon: const Icon(Icons.download_for_offline_outlined),
+                  label: const Text('Download or print the one-page sheet'),
+                ),
+                Text(
+                  'Write one clear value on each numbered row, in inches. Keep the page flat when taking a photo.',
+                  style: AppTextStyles.bodySmall,
+                ),
+              ],
               const SizedBox(height: 12),
               const Text('Measurement unit · inches'),
               const SizedBox(height: 12),

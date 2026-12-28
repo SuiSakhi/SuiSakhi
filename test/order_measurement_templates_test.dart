@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:suisakhi/core/garment_measurement_catalog.dart';
+import 'package:suisakhi/core/handwritten_measurement_parser.dart';
 import 'package:suisakhi/core/order_measurement_templates.dart';
 import 'package:suisakhi/screens/partner/order_measurement_template_preview_dialog.dart';
 
@@ -92,6 +93,54 @@ void main() {
       );
     },
   );
+
+  group('handwritten measurement OCR suggestions', () {
+    test(
+      'reads numbered chart rows with labels and values on the same line',
+      () {
+        final parsed = HandwrittenMeasurementParser.parse('''
+1 Neck (circumference) 20 cm / in
+2 Over Bust (upper bust) 31 cm / in
+3 Bust (full bust) 32 cm / in
+5 Waist 32 cm / in
+15 Wrist 5 cm / in
+20 Upper Back 20 cm / in
+21 Mid Back (under bust line) 22 cm / in
+22 Waist Back 25 cm / in
+''');
+
+        expect(parsed, {
+          1: 20,
+          2: 31,
+          3: 32,
+          5: 32,
+          15: 5,
+          20: 20,
+          21: 22,
+          22: 25,
+        });
+      },
+    );
+
+    test('reads values on a separate line and labels without row numbers', () {
+      final parsed = HandwrittenMeasurementParser.parse('''
+1. Neck (circumference)
+20
+Over Bust (upper bust): 31
+Waist Back 25
+''');
+
+      expect(parsed, {1: 20, 2: 31, 22: 25});
+    });
+
+    test('keeps mixed fractional inch values exact', () {
+      final parsed = HandwrittenMeasurementParser.parse(
+        '10 Arm Length (shoulder to wrist) 12 1/2 in',
+      );
+
+      expect(parsed[10], 12.5);
+    });
+  });
 
   test('generates an A4 PDF preview for all six categories', () async {
     for (final category in catalog.categories) {

@@ -122,121 +122,101 @@ Future<Uint8List> buildOrderMeasurementTemplatePdf(
   for (final measurement in template.universalMeasurements) {
     rows.add(
       _PrintRow(
-        sequence: rows.length + 1,
-        id: 'UM${measurement.number.toString().padLeft(3, '0')}',
+        id: '${measurement.number} / UM${measurement.number.toString().padLeft(3, '0')}',
         label: measurement.label,
-        basis: 'Universal - existing 22-point chart',
-        method: 'Use the approved universal chart landmark and method.',
-        condition: 'Optional',
+        note: 'Optional',
       ),
     );
   }
   for (final measurement in template.orderSpecificMeasurements) {
     rows.add(
       _PrintRow(
-        sequence: rows.length + 1,
         id: measurement.id,
         label: measurement.label,
-        basis: measurement.basis.replaceAll('_', ' '),
-        method: measurement.method,
-        condition: measurement.condition == 'always'
-            ? 'Optional'
-            : 'Conditional - confirm from selected design',
+        note: measurement.condition == 'always'
+            ? 'Candidate - optional'
+            : 'Candidate - check design',
       ),
     );
   }
 
   pdf.addPage(
-    pw.MultiPage(
+    pw.Page(
       pageFormat: PdfPageFormat.a4,
-      margin: const pw.EdgeInsets.fromLTRB(28, 26, 28, 25),
-      header: (context) => pw.Container(
-        padding: const pw.EdgeInsets.only(bottom: 8),
-        decoration: const pw.BoxDecoration(
-          border: pw.Border(bottom: pw.BorderSide(width: 1.1)),
-        ),
-        child: pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          crossAxisAlignment: pw.CrossAxisAlignment.end,
-          children: [
-            pw.Text(
-              'SuiSakhi - Measurement Sheet',
-              style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold),
+      margin: const pw.EdgeInsets.fromLTRB(24, 20, 24, 18),
+      build: (context) => pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: pw.CrossAxisAlignment.end,
+            children: [
+              pw.Text(
+                'SuiSakhi - Measurement Sheet',
+                style: pw.TextStyle(
+                  fontSize: 15,
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+              pw.Text(
+                '${_safePdfText(template.category.label)} - ${template.version}',
+                style: const pw.TextStyle(fontSize: 7),
+              ),
+            ],
+          ),
+          pw.SizedBox(height: 5),
+          pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.symmetric(vertical: 4),
+            decoration: const pw.BoxDecoration(
+              border: pw.Border(top: pw.BorderSide(width: .8)),
             ),
-            pw.Text(
-              '${template.category.label} - ${template.version}',
-              style: const pw.TextStyle(fontSize: 8),
+            child: pw.Text(
+              'Order ${_safePdfText(template.context.orderTrackingId)}    Garment: ${_safePdfText(template.context.dressType)}',
+              style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold),
             ),
-          ],
-        ),
-      ),
-      footer: (context) => pw.Container(
-        padding: const pw.EdgeInsets.only(top: 8),
-        decoration: const pw.BoxDecoration(
-          border: pw.Border(top: pw.BorderSide(width: .6)),
-        ),
-        child: pw.Row(
-          mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-          children: [
-            pw.Text(
-              'Draft - tailor review required',
-              style: const pw.TextStyle(fontSize: 8),
-            ),
-            pw.Text(
-              'Page ${context.pageNumber} of ${context.pagesCount}',
-              style: const pw.TextStyle(fontSize: 8),
-            ),
-          ],
-        ),
-      ),
-      build: (context) => [
-        pw.SizedBox(height: 8),
-        pw.Text(
-          'Order ${template.context.orderTrackingId}',
-          style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
-        ),
-        pw.SizedBox(height: 4),
-        pw.Text('Garment: ${_safePdfText(template.context.dressType)}'),
-        pw.Text(
-          'Selected design: ${_safePdfText(template.context.designTitle.isEmpty ? 'Not recorded' : template.context.designTitle)} - ${template.context.designSourceLabel}',
-        ),
-        if (template.context.wearerId.isNotEmpty)
+          ),
           pw.Text(
-            'Wearer reference: ${_safePdfText(template.context.wearerId)}',
+            'Design: ${_safePdfText(template.context.designTitle.isEmpty ? 'Not recorded' : template.context.designTitle)} - ${template.context.designSourceLabel}    Wearer: ${_safePdfText(template.context.wearerName.isEmpty ? template.context.wearerId : template.context.wearerName)}',
+            style: const pw.TextStyle(fontSize: 8),
           ),
-        pw.Text(
-          'Measurement Partner profile: ${_safePdfText(template.context.measurementPartnerProfileId)}',
-        ),
-        pw.SizedBox(height: 6),
-        pw.Text(
-          'Write measurements in inches. Check applicable rows against the selected design and keep this sheet with the original evidence.',
-          style: const pw.TextStyle(fontSize: 7),
-        ),
-        pw.SizedBox(height: 6),
-        pw.Table(
-          border: pw.TableBorder(
-            horizontalInside: const pw.BorderSide(
-              width: .4,
-              color: PdfColors.grey600,
+          pw.SizedBox(height: 4),
+          pw.Text(
+            'Write clearly in inches. Use one value per row. Rows marked Candidate are optional draft items; confirm them with the Tailor before use.',
+            style: const pw.TextStyle(fontSize: 7),
+          ),
+          pw.SizedBox(height: 5),
+          pw.Table(
+            border: pw.TableBorder(
+              horizontalInside: const pw.BorderSide(
+                width: .45,
+                color: PdfColors.grey600,
+              ),
+              bottom: const pw.BorderSide(width: .7),
+              top: const pw.BorderSide(width: .7),
             ),
-            bottom: const pw.BorderSide(width: .7),
-            top: const pw.BorderSide(width: .7),
+            columnWidths: const {
+              0: pw.FixedColumnWidth(76),
+              1: pw.FlexColumnWidth(4),
+              2: pw.FixedColumnWidth(80),
+              3: pw.FixedColumnWidth(106),
+            },
+            children: [_tableHeader(), for (final row in rows) _tableRow(row)],
           ),
-          columnWidths: const {
-            0: pw.FixedColumnWidth(24),
-            1: pw.FixedColumnWidth(46),
-            2: pw.FlexColumnWidth(3.1),
-            3: pw.FlexColumnWidth(2.2),
-            4: pw.FixedColumnWidth(76),
-          },
-          children: [_tableHeader(), for (final row in rows) _tableRow(row)],
-        ),
-        pw.SizedBox(height: 8),
-        pw.Text(
-          'Method text marked Candidate is a draft definition for review, not an approved instruction.',
-          style: pw.TextStyle(fontSize: 8, fontStyle: pw.FontStyle.italic),
-        ),
-      ],
+          pw.Spacer(),
+          pw.Container(
+            width: double.infinity,
+            padding: const pw.EdgeInsets.only(top: 4),
+            decoration: const pw.BoxDecoration(
+              border: pw.Border(top: pw.BorderSide(width: .6)),
+            ),
+            child: pw.Text(
+              'Draft measurement aid - retain the handwritten photo. The Tailor approves final measurements.',
+              style: const pw.TextStyle(fontSize: 7),
+            ),
+          ),
+        ],
+      ),
     ),
   );
   return Uint8List.fromList(await pdf.save());
@@ -245,9 +225,9 @@ Future<Uint8List> buildOrderMeasurementTemplatePdf(
 pw.TableRow _tableHeader() => pw.TableRow(
   decoration: const pw.BoxDecoration(color: PdfColors.grey200),
   children: [
-    for (final title in ['Row', 'ID', 'Measurement', 'Basis', 'Inches'])
+    for (final title in ['ID / No.', 'Measurement', 'Status', 'Value (in)'])
       pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(vertical: 3, horizontal: 3),
+        padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 4),
         child: pw.Text(
           title,
           style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
@@ -258,13 +238,12 @@ pw.TableRow _tableHeader() => pw.TableRow(
 
 pw.TableRow _tableRow(_PrintRow row) => pw.TableRow(
   children: [
-    _cell('${row.sequence}', centered: true),
     _cell(row.id),
     _cell(row.label),
-    _cell('${row.basis} · ${row.condition}', small: true),
+    _cell(row.note, small: true),
     pw.Container(
-      height: 18,
-      padding: const pw.EdgeInsets.all(2),
+      height: 20,
+      padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3),
       decoration: const pw.BoxDecoration(
         border: pw.Border(bottom: pw.BorderSide(width: .5)),
       ),
@@ -274,7 +253,7 @@ pw.TableRow _tableRow(_PrintRow row) => pw.TableRow(
 
 pw.Widget _cell(String text, {bool centered = false, bool small = false}) =>
     pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 2, horizontal: 3),
+      padding: const pw.EdgeInsets.symmetric(vertical: 3, horizontal: 4),
       child: pw.Text(
         text,
         textAlign: centered ? pw.TextAlign.center : pw.TextAlign.left,
@@ -294,19 +273,9 @@ String _safePdfText(String value) {
 }
 
 class _PrintRow {
-  const _PrintRow({
-    required this.sequence,
-    required this.id,
-    required this.label,
-    required this.basis,
-    required this.method,
-    required this.condition,
-  });
+  const _PrintRow({required this.id, required this.label, required this.note});
 
-  final int sequence;
   final String id;
   final String label;
-  final String basis;
-  final String method;
-  final String condition;
+  final String note;
 }
