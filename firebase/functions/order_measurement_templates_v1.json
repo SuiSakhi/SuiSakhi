@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "templateVersion": "order-measurements-v1-draft",
+  "approvalStatus": "draft_pending_tailor_approval",
+  "orderSpecificNamespace": "OM",
+  "categories": [
+    {
+      "key": "blouse_choli",
+      "label": "Blouse / Choli",
+      "aliases": ["blouse", "choli"],
+      "universalNumbers": [1, 2, 3, 4, 5, 11, 12, 13, 14, 15, 16, 17],
+      "orderSpecificIds": ["OM001", "OM002", "OM003", "OM004", "OM005"]
+    },
+    {
+      "key": "kurti_kameez",
+      "label": "Kurti / Kameez",
+      "aliases": ["kurti", "kurta", "kameez", "tunic"],
+      "universalNumbers": [1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+      "orderSpecificIds": ["OM001", "OM002", "OM003", "OM005", "OM020"]
+    },
+    {
+      "key": "bottoms",
+      "label": "Salwar / Churidar / Palazzo / Pants",
+      "aliases": ["salwar", "churidar", "palazzo", "pant", "trouser"],
+      "universalNumbers": [5, 6, 9],
+      "orderSpecificIds": ["OM006", "OM007", "OM008", "OM009", "OM010", "OM011", "OM012", "OM013", "OM014"]
+    },
+    {
+      "key": "lehenga_skirt",
+      "label": "Lehenga / Skirt",
+      "aliases": ["lehenga", "skirt"],
+      "universalNumbers": [5, 6, 17, 18, 20, 22],
+      "orderSpecificIds": ["OM003", "OM014", "OM015", "OM016"]
+    },
+    {
+      "key": "gown_dress",
+      "label": "Gown / Dress",
+      "aliases": ["gown", "dress", "anarkali"],
+      "universalNumbers": [1, 2, 3, 5, 6, 7, 10, 11, 12, 16, 17, 18],
+      "orderSpecificIds": ["OM001", "OM002", "OM003", "OM004", "OM005", "OM014", "OM016"]
+    },
+    {
+      "key": "shirt_jacket_western",
+      "label": "Shirt / Jacket / Western Wear",
+      "aliases": ["shirt", "jacket", "western", "blazer"],
+      "universalNumbers": [1, 3, 5, 10, 11, 12, 13, 14, 15, 16, 19],
+      "orderSpecificIds": ["OM001", "OM002", "OM003", "OM004", "OM005", "OM017", "OM018", "OM019"]
+    }
+  ],
+  "definitions": [
+    {"id":"OM001","label":"Finished garment sleeve length","basis":"finished_garment","method":"Candidate: measure along the sleeve from shoulder/sleeve seam to finished sleeve hem; Tailor must approve seam convention.","condition":"sleeved_design","colorHex":"#155E75"},
+    {"id":"OM002","label":"Finished sleeve opening circumference","basis":"finished_garment","method":"Candidate: measure the garment sleeve opening around its finished edge.","condition":"sleeved_design","colorHex":"#0F766E"},
+    {"id":"OM003","label":"Finished garment length","basis":"finished_garment","method":"Candidate: measure from the approved shoulder or waist reference to the finished hem; component-specific endpoint needs Tailor approval.","condition":"always","colorHex":"#1D4ED8"},
+    {"id":"OM004","label":"Front neckline width","basis":"finished_garment","method":"Candidate: measure straight across the finished neckline at its widest approved point.","condition":"neckline_present","colorHex":"#6D28D9"},
+    {"id":"OM005","label":"Back neckline depth","basis":"finished_garment","method":"Candidate: measure from centre-back neck seam to finished neckline edge.","condition":"back_neckline_present","colorHex":"#9D174D"},
+    {"id":"OM006","label":"Front rise","basis":"finished_garment","method":"Candidate: measure from the top of the front waistband to the crotch seam.","condition":"trouser_component","colorHex":"#B45309"},
+    {"id":"OM007","label":"Back rise","basis":"finished_garment","method":"Candidate: measure from the top of the back waistband to the crotch seam.","condition":"trouser_component","colorHex":"#A16207"},
+    {"id":"OM008","label":"Inseam length","basis":"finished_garment","method":"Candidate: measure along the inner leg seam from crotch seam to finished hem.","condition":"trouser_component","colorHex":"#047857"},
+    {"id":"OM009","label":"Outseam length","basis":"finished_garment","method":"Candidate: measure along the outer leg from waistband top to finished hem.","condition":"trouser_component","colorHex":"#0369A1"},
+    {"id":"OM010","label":"Thigh circumference","basis":"finished_garment","method":"Candidate: measure around the finished thigh at a Tailor-approved distance below the crotch seam.","condition":"trouser_component","colorHex":"#7C3AED"},
+    {"id":"OM011","label":"Knee circumference","basis":"finished_garment","method":"Candidate: measure around the finished leg at the approved knee level.","condition":"trouser_component","colorHex":"#C2410C"},
+    {"id":"OM012","label":"Calf circumference","basis":"finished_garment","method":"Candidate: measure around the finished leg at the approved calf point.","condition":"trouser_component","colorHex":"#BE123C"},
+    {"id":"OM013","label":"Finished leg opening circumference","basis":"finished_garment","method":"Candidate: measure around the finished hem opening.","condition":"trouser_component","colorHex":"#4338CA"},
+    {"id":"OM014","label":"Finished waistband circumference","basis":"finished_garment","method":"Candidate: measure along the finished waistband edge around the garment.","condition":"waistband_present","colorHex":"#15803D"},
+    {"id":"OM015","label":"Skirt length","basis":"finished_garment","method":"Candidate: measure from the finished waistband top to the finished skirt hem.","condition":"skirt_component","colorHex":"#A21CAF"},
+    {"id":"OM016","label":"Finished hem sweep circumference","basis":"finished_garment","method":"Candidate: measure around the full finished hem edge.","condition":"hem_present","colorHex":"#0369A1"},
+    {"id":"OM017","label":"Finished cuff circumference","basis":"finished_garment","method":"Candidate: measure around the finished cuff edge.","condition":"cuff_present","colorHex":"#B91C1C"},
+    {"id":"OM018","label":"Finished chest width (flat)","basis":"finished_garment_flat_width","method":"Candidate: lay garment flat and measure straight from underarm seam to underarm seam; do not double unless the Tailor requests a circumference.","condition":"upper_body_component","colorHex":"#0E7490"},
+    {"id":"OM019","label":"Finished back width (flat)","basis":"finished_garment_flat_width","method":"Candidate: lay garment flat and measure between approved back/underarm reference seams.","condition":"upper_body_component","colorHex":"#6B21A8"},
+    {"id":"OM020","label":"Side slit length","basis":"finished_garment","method":"Candidate: measure from finished hem upward to the end of the side slit.","condition":"side_slit_present","colorHex":"#C2410C"}
+  ]
+}

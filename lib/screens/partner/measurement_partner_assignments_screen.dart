@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/garment_measurement_catalog.dart';
+import '../../core/order_measurement_templates.dart';
 import '../../core/partner_task_visibility.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../services/order_pickup_photo_service.dart';
@@ -20,6 +21,7 @@ import '../../widgets/orders/optional_pickup_photo_dialog.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_availability_card.dart';
 import '../../widgets/partner/partner_workflow_stage_summary.dart';
+import 'order_measurement_template_preview_dialog.dart';
 
 bool _measurementAppointmentIsUpcoming(Map<String, dynamic> order) {
   final appointment = DateTime.tryParse(
@@ -907,6 +909,39 @@ class _MeasurementAssignmentCardState
     return GarmentMeasurementCatalog.keys;
   }
 
+  OrderMeasurementTemplateContext get _measurementTemplateContext =>
+      OrderMeasurementTemplateContext(
+        orderId: orderId,
+        orderTrackingId: _text('orderTrackingId', orderId),
+        dressType: _text('dressType', 'Garment'),
+        designTitle: _text('designTemplateTitle', _text('designTitle')),
+        designSource: _text('designSource', _text('catalogueCommercialType')),
+        wearerId: _text('personId'),
+        wearerName: _text('personName', _text('clientName')),
+        measurementPartnerProfileId: profileId,
+      );
+
+  Future<void> _previewMeasurementTemplate(BuildContext context) async {
+    if (!orderMeasurementTemplatePreviewEnabled) return;
+    try {
+      final catalog = await OrderMeasurementTemplateCatalog.load();
+      final template = catalog.resolve(_measurementTemplateContext);
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) =>
+            OrderMeasurementTemplatePreviewDialog(template: template),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open the measurement preview.'),
+        ),
+      );
+    }
+  }
+
   Future<void> _acceptAssignment(BuildContext context) async {
     try {
       await OrderLifecycleService.acceptMeasurementPartnerAssignment(
@@ -1392,6 +1427,17 @@ class _MeasurementAssignmentCardState
                     ),
                   ),
                 ),
+                if (orderMeasurementTemplatePreviewEnabled) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _previewMeasurementTemplate(context),
+                      icon: const Icon(Icons.picture_as_pdf_outlined),
+                      label: const Text('Preview / print measurement sheet'),
+                    ),
+                  ),
+                ],
               ],
               if (appointment != null &&
                   _text('measurementSubmissionStatus') != 'completed' &&
