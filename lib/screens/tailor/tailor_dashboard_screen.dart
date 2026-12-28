@@ -1932,7 +1932,7 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
           if (bytes.isEmpty || bytes.length > 2 * 1024 * 1024) {
             throw StateError('Voice notes must be no larger than 2 MB.');
           }
-          await OrderLifecycleService.saveTailoringOrderInstruction(
+          await OrderLifecycleService.saveTailorMeasurementPartnerInstruction(
             orderId: order.id,
             requestId: DateTime.now().microsecondsSinceEpoch
                 .toRadixString(16)
@@ -1954,8 +1954,8 @@ class _TailorDashboardScreenState extends State<TailorDashboardScreen> {
           SnackBar(
             content: Text(
               voiceNoteSent
-                  ? 'Measurement plan shared with the Customer.'
-                  : 'Plan saved; the voice note could not be sent. Reopen Arrange measurement to retry.',
+                  ? 'Measurement plan and voice instruction shared with the Measurement Partner.'
+                  : 'Plan saved; the voice instruction could not be sent. Reopen Arrange measurement to retry.',
             ),
           ),
         );

@@ -8,6 +8,10 @@ const {
   isAssignedTailoringMediaRecipient,
 } = require("./order_instruction_media");
 const {
+  isAssignedMeasurementPartner,
+  isMeasurementPartnerInstructionAudioPath,
+} = require("./measurement_partner_instruction_policy");
+const {
   canBeginTailoringStitching,
   canReopenTailoringMeasurement,
   canSubmitTailoringInstruction,
@@ -3445,11 +3449,192 @@ async function getTailoringInstructionAudioUrl(data, context) {
   if (!path.startsWith(expectedPrefix) || path.includes("..")) {
     throw new functions.https.HttpsError("permission-denied", "This recording is not linked to this order.");
   }
+  if (path !== `${expectedPrefix}instruction_${updateId}.m4a`) {
+    throw new functions.https.HttpsError("permission-denied", "This recording is not linked to this instruction.");
+  }
   const file = admin.storage().bucket().file(path);
-  const [metadata] = await file.getMetadata().catch(() => [null]);
-  if (!metadata || metadata.metadata?.customerUid !== customerUid || metadata.metadata?.orderId !== orderId) {
+  const [exists] = await file.exists().catch(() => [false]);
+  if (!exists) {
     throw new functions.https.HttpsError("not-found", "The instruction recording could not be loaded.");
   }
+  // The update document and exact order-scoped path are the source of truth.
+  // Older uploads may not carry custom object metadata, so metadata absence
+  // alone must not make an otherwise linked recording unplayable.
+  const [metadata] = await file.getMetadata().catch(() => [null]);
+  if ((metadata?.metadata?.customerUid && metadata.metadata.customerUid !== customerUid) ||
+      (metadata?.metadata?.orderId && metadata.metadata.orderId !== orderId)) {
+    throw new functions.https.HttpsError("permission-denied", "This recording is not linked to this order.");
+  }
+  const expiresAt = Date.now() + 3 * 60 * 1000;
+  const [url] = await file.getSignedUrl({action: "read", expires: expiresAt, version: "v4"});
+  return {url, expiresAt};
+}
+
+async function authorizeMeasurementPartnerInstructionRecipient(order, data, context) {
+  if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
+  const accountId = text(data && data.accountId);
+  const profileId = text(data && data.profileId);
+  if (!accountId || !profileId) {
+    throw new functions.https.HttpsError("invalid-argument", "Measurement Partner profile is required.");
+  }
+  if (!isAssignedMeasurementPartner(order, accountId, profileId)) {
+    throw new functions.https.HttpsError("permission-denied", "This instruction is only available to the assigned Measurement Partner.");
+  }
+  const accountRef = db.collection("accounts").doc(accountId);
+  const profileRef = accountRef.collection("profiles").doc(profileId);
+  const [accountSnapshot, profileSnapshot] = await Promise.all([accountRef.get(), profileRef.get()]);
+  if (!accountSnapshot.exists || accountSnapshot.get("mobileE164") !== context.auth.token.phone_number ||
+      !profileSnapshot.exists || !profileIsApprovedMeasurementPartner(profileSnapshot.data() || {})) {
+    throw new functions.https.HttpsError("permission-denied", "Use your own active Measurement Partner profile to view these instructions.");
+  }
+  return {accountId, profileId};
+}
+
+async function saveTailorMeasurementPartnerInstruction(data, context) {
+  if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required.");
+  const orderId = text(data && data.orderId);
+  const requestId = text(data && data.requestId);
+  const encodedAudio = text(data && data.audioBase64).replace(/^data:audio\/[^;]+;base64,/, "");
+  if (!orderId || !/^[A-Za-z0-9_-]{16,64}$/.test(requestId)) {
+    throw new functions.https.HttpsError("invalid-argument", "A valid order and instruction ID are required.");
+  }
+  if (!encodedAudio || Buffer.byteLength(encodedAudio, "utf8") > 3 * 1024 * 1024) {
+    throw new functions.https.HttpsError("invalid-argument", "Add a voice note no larger than 2 MB.");
+  }
+  const audioBytes = Buffer.from(encodedAudio, "base64");
+  if (!audioBytes.length || audioBytes.length > 2 * 1024 * 1024 || audioBytes.toString("base64") !== encodedAudio) {
+    throw new functions.https.HttpsError("invalid-argument", "The voice note is invalid or larger than 2 MB.");
+  }
+
+  const orderRef = db.collection("orders").doc(orderId);
+  const instructionRef = orderRef.collection("measurement_partner_instructions").doc(requestId);
+  const initialSnapshot = await orderRef.get();
+  if (!initialSnapshot.exists) throw new functions.https.HttpsError("not-found", "The tailoring order could not be found.");
+  const initialOrder = initialSnapshot.data() || {};
+  assertTailoringInstructionOrder(initialOrder, orderId);
+  const actor = await authorizeTailoringInstructionActor(initialOrder, data, context);
+  const partnerAccountId = text(initialOrder.measurementPartnerAccountId);
+  const partnerProfileId = text(initialOrder.measurementPartnerProfileId);
+  if (actor.role !== "tailor" || !partnerAccountId || !partnerProfileId ||
+      !canSubmitTailoringInstruction(initialOrder.status) ||
+      !isAssignedMeasurementPartner(initialOrder, partnerAccountId, partnerProfileId)) {
+    throw new functions.https.HttpsError("failed-precondition", "Assign an active Measurement Partner before sending a voice instruction.");
+  }
+  const partnerAccountRef = db.collection("accounts").doc(partnerAccountId);
+  const partnerProfileRef = partnerAccountRef.collection("profiles").doc(partnerProfileId);
+  const [partnerAccountSnapshot, partnerProfileSnapshot, duplicate] = await Promise.all([
+    partnerAccountRef.get(), partnerProfileRef.get(), instructionRef.get(),
+  ]);
+  if (!partnerAccountSnapshot.exists || !partnerProfileSnapshot.exists ||
+      !profileIsApprovedMeasurementPartner(partnerProfileSnapshot.data() || {})) {
+    throw new functions.https.HttpsError("failed-precondition", "The assigned Measurement Partner is not active.");
+  }
+  if (duplicate.exists) return {duplicate: true};
+
+  const customerUid = tailoringOrderCustomerUid(initialOrder);
+  const audioStoragePath = `order_measurement_partner_instruction_media/${customerUid}/orders/${orderId}/instruction_${requestId}.m4a`;
+  await admin.storage().bucket().file(audioStoragePath).save(audioBytes, {
+    resumable: false,
+    metadata: {
+      contentType: "audio/mp4",
+      cacheControl: "private, max-age=0, no-transform",
+      metadata: {customerUid, orderId, instructionId: requestId, authorUid: actor.uid},
+    },
+  });
+  try {
+    await db.runTransaction(async (transaction) => {
+      const [orderSnapshot, instructionSnapshot] = await Promise.all([
+        transaction.get(orderRef), transaction.get(instructionRef),
+      ]);
+      if (!orderSnapshot.exists) throw new functions.https.HttpsError("not-found", "The tailoring order could not be found.");
+      if (instructionSnapshot.exists) return;
+      const order = orderSnapshot.data() || {};
+      assertTailoringInstructionOrder(order, orderId);
+      if (text(order.assignedTailorAccountId) !== actor.accountId ||
+          text(order.assignedTailorProfileId) !== actor.profileId ||
+          text(order.measurementPartnerAccountId) !== partnerAccountId ||
+          text(order.measurementPartnerProfileId) !== partnerProfileId ||
+          !isAssignedMeasurementPartner(order, partnerAccountId, partnerProfileId)) {
+        throw new functions.https.HttpsError("failed-precondition", "The Tailor or Measurement Partner assignment changed. Refresh and try again.");
+      }
+      transaction.create(instructionRef, {
+        authorRole: "tailor",
+        authorUid: actor.uid,
+        authorAccountId: actor.accountId,
+        authorProfileId: actor.profileId,
+        audioStoragePath,
+        audioContentType: "audio/mp4",
+        audioBytes: audioBytes.length,
+        audioDurationSeconds: Math.max(1, Math.min(60, Number(data.audioDurationSeconds) || 60)),
+        recipientAccountId: partnerAccountId,
+        recipientProfileId: partnerProfileId,
+        createdAt: SERVER_TIMESTAMP,
+      });
+    });
+  } catch (error) {
+    const saved = await instructionRef.get().catch(() => null);
+    if (!saved || !saved.exists) {
+      await admin.storage().bucket().file(audioStoragePath).delete({ignoreNotFound: true}).catch(() => {});
+    }
+    throw error;
+  }
+  return {status: "saved", recipient: "measurementPartner"};
+}
+
+async function getMeasurementPartnerTailorInstructions(data, context) {
+  const orderId = text(data && data.orderId);
+  if (!orderId) throw new functions.https.HttpsError("invalid-argument", "A tailoring order is required.");
+  const orderSnapshot = await db.collection("orders").doc(orderId).get();
+  if (!orderSnapshot.exists) throw new functions.https.HttpsError("not-found", "The tailoring order could not be found.");
+  const order = orderSnapshot.data() || {};
+  assertTailoringInstructionOrder(order, orderId);
+  const recipient = await authorizeMeasurementPartnerInstructionRecipient(order, data, context);
+  const snapshot = await db.collection("orders").doc(orderId)
+      .collection("measurement_partner_instructions")
+      .where("recipientProfileId", "==", recipient.profileId).limit(50).get();
+  const instructions = snapshot.docs.filter((document) =>
+    document.get("recipientAccountId") === recipient.accountId).map((document) => {
+    const instruction = document.data() || {};
+    const createdAt = instruction.createdAt;
+    return {
+      instructionId: document.id,
+      message: text(instruction.message),
+      hasAudio: Boolean(text(instruction.audioStoragePath)),
+      createdAt: createdAt && typeof createdAt.toDate === "function" ? createdAt.toDate().toISOString() : null,
+    };
+  }).sort((left, right) => (right.createdAt || "").localeCompare(left.createdAt || ""));
+  return {instructions};
+}
+
+async function getMeasurementPartnerTailorInstructionAudioUrl(data, context) {
+  const orderId = text(data && data.orderId);
+  const instructionId = text(data && data.instructionId);
+  if (!orderId || !/^[A-Za-z0-9_-]{16,64}$/.test(instructionId)) {
+    throw new functions.https.HttpsError("invalid-argument", "A valid order and instruction are required.");
+  }
+  const orderRef = db.collection("orders").doc(orderId);
+  const [orderSnapshot, instructionSnapshot] = await Promise.all([
+    orderRef.get(), orderRef.collection("measurement_partner_instructions").doc(instructionId).get(),
+  ]);
+  if (!orderSnapshot.exists || !instructionSnapshot.exists) {
+    throw new functions.https.HttpsError("not-found", "The Measurement Partner instruction could not be found.");
+  }
+  const order = orderSnapshot.data() || {};
+  assertTailoringInstructionOrder(order, orderId);
+  const recipient = await authorizeMeasurementPartnerInstructionRecipient(order, data, context);
+  const instruction = instructionSnapshot.data() || {};
+  if (instruction.authorRole !== "tailor" || instruction.recipientAccountId !== recipient.accountId ||
+      instruction.recipientProfileId !== recipient.profileId) {
+    throw new functions.https.HttpsError("permission-denied", "This recording is not addressed to this Measurement Partner.");
+  }
+  const customerUid = tailoringOrderCustomerUid(order);
+  const path = text(instruction.audioStoragePath);
+  if (!isMeasurementPartnerInstructionAudioPath(customerUid, orderId, instructionId, path)) {
+    throw new functions.https.HttpsError("permission-denied", "This recording is not linked to this instruction.");
+  }
+  const file = admin.storage().bucket().file(path);
+  const [exists] = await file.exists().catch(() => [false]);
+  if (!exists) throw new functions.https.HttpsError("not-found", "The instruction recording could not be loaded.");
   const expiresAt = Date.now() + 3 * 60 * 1000;
   const [url] = await file.getSignedUrl({action: "read", expires: expiresAt, version: "v4"});
   return {url, expiresAt};
@@ -6286,6 +6471,15 @@ exports.acknowledgeTailoringOrderInstruction = functions.https.onCall(acknowledg
 exports.getTailoringOrderInstructionMediaUrl =
     functions.https.onCall(getTailoringOrderInstructionMediaUrl);
 exports.getTailoringInstructionAudioUrl = functions.https.onCall(getTailoringInstructionAudioUrl);
+exports.saveTailorMeasurementPartnerInstruction = functions
+    .runWith({enforceAppCheck: true})
+    .https.onCall(saveTailorMeasurementPartnerInstruction);
+exports.getMeasurementPartnerTailorInstructions = functions
+    .runWith({enforceAppCheck: true})
+    .https.onCall(getMeasurementPartnerTailorInstructions);
+exports.getMeasurementPartnerTailorInstructionAudioUrl = functions
+    .runWith({enforceAppCheck: true})
+    .https.onCall(getMeasurementPartnerTailorInstructionAudioUrl);
 exports.saveTailorFabricRequirementReview = functions.https.onCall(saveTailorFabricRequirementReview);
 exports.confirmCustomerFabricShortfall = functions.https.onCall(confirmCustomerFabricShortfall);
 exports.confirmTailorProductionTask = functions.https.onCall(confirmTailorProductionTask);

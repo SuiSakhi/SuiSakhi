@@ -1,4 +1,6 @@
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_app_check/firebase_app_check.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 
 /// Routes affected UAT operations through the App Check protected endpoint.
@@ -64,6 +66,8 @@ class WorkspaceCallable {
     'getGarmentRecordShareLink',
     'getHelpdeskOrderDetails',
     'getMeasurementPartnerAssignments',
+    'getMeasurementPartnerTailorInstructions',
+    'getMeasurementPartnerTailorInstructionAudioUrl',
     'getMeasurementPartnerCandidates',
     'getMyHelpdeskAccess',
     'getQuickCareAssignmentCandidates',
@@ -99,6 +103,7 @@ class WorkspaceCallable {
     'saveTailorGarmentRecord',
     'saveTailorMeasurementPlan',
     'saveTailoringOrderInstruction',
+    'saveTailorMeasurementPartnerInstruction',
     'scheduleVideoMeasurementAppointment',
     'sendAdminTailorOrderOffer',
     'sendGarmentCarePartnerOrderNote',
@@ -130,18 +135,34 @@ class WorkspaceCallable {
     final functions = FirebaseFunctions.instance;
     if (Firebase.app().options.projectId == 'suisakhi-uat' &&
         _operations.contains(name)) {
-      return functions
-          .httpsCallable(
-            'workspaceOperationsV2',
-            options: HttpsCallableOptions(
-              timeout: const Duration(seconds: 180),
-            ),
-          )
-          .call<dynamic>({
-            'operation': name,
-            'payload': data ?? <String, dynamic>{},
-          });
+      final callable = functions.httpsCallable(
+        'workspaceOperationsV2',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 180)),
+      );
+      final payload = <String, dynamic>{
+        'operation': name,
+        'payload': data ?? <String, dynamic>{},
+      };
+      return _callWithOneCredentialRefresh(callable, payload);
     }
     return functions.httpsCallable(name).call<dynamic>(data);
+  }
+
+  static Future<HttpsCallableResult<dynamic>> _callWithOneCredentialRefresh(
+    HttpsCallable callable,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      return await callable.call<dynamic>(payload);
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code != 'unauthenticated') rethrow;
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) rethrow;
+
+      await user.getIdToken(true);
+      final appCheckToken = await FirebaseAppCheck.instance.getToken(true);
+      if (appCheckToken == null || appCheckToken.isEmpty) rethrow;
+      return callable.call<dynamic>(payload);
+    }
   }
 }

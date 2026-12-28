@@ -22,6 +22,7 @@ import '../../widgets/orders/optional_pickup_photo_dialog.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_availability_card.dart';
 import '../../widgets/partner/partner_workflow_stage_summary.dart';
+import '../../widgets/partner/measurement_partner_tailor_instructions.dart';
 import 'order_measurement_template_preview_dialog.dart';
 
 bool _measurementAppointmentIsUpcoming(Map<String, dynamic> order) {
@@ -1346,6 +1347,15 @@ class _MeasurementAssignmentCardState
               const SizedBox(height: 8),
               Text('Tailor’s guidance', style: AppTextStyles.labelMedium),
               Text(_text('measurementNotes'), style: AppTextStyles.bodySmall),
+            ],
+            if (_text('measurementPartnerAccountId') == accountId &&
+                _text('measurementPartnerProfileId') == profileId) ...[
+              const SizedBox(height: 4),
+              MeasurementPartnerTailorInstructions(
+                orderId: orderId,
+                accountId: accountId,
+                profileId: profileId,
+              ),
             ],
             if (_hasMeasurementTask && appointment != null) ...[
               const SizedBox(height: 8),
