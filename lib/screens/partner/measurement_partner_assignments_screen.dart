@@ -1850,6 +1850,17 @@ class _MeasurementSubmissionDialogState
               measurementNote: true,
             );
       }
+    } on FirebaseException catch (error) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _photoError =
+              error.code == 'unauthorized' || error.code == 'permission-denied'
+              ? 'Photo upload was blocked by Storage access rules (${error.code}).'
+              : 'Photo upload failed (${error.code}). Check your connection and retry.';
+        });
+      }
+      return;
     } catch (_) {
       if (mounted) {
         setState(() {

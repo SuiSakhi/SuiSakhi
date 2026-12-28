@@ -93,6 +93,7 @@ class FirebaseStorageHelpers {
     File? file,
     required String contentType,
     Map<String, String>? customMetadata,
+    bool verifyObjectVisibility = true,
   }) async {
     await _refreshIdToken();
 
@@ -148,7 +149,9 @@ class FirebaseStorageHelpers {
       throw StateError('The image upload did not complete.');
     }
 
-    await waitUntilMetadataVisible(snapshot.ref);
+    if (verifyObjectVisibility) {
+      await waitUntilMetadataVisible(snapshot.ref);
+    }
   }
 
   /// Confirms the object exists server-side before asking for a tokenized URL.

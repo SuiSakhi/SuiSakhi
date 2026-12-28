@@ -15,12 +15,49 @@ class OrderMeasurementTemplatePreviewDialog extends StatelessWidget {
 
   final ResolvedOrderMeasurementTemplate template;
 
+  String get _filename =>
+      'SuiSakhi_${template.category.key}_${template.context.orderTrackingId}.pdf';
+
+  Future<void> _downloadPdf(BuildContext context) async {
+    try {
+      final bytes = await buildOrderMeasurementTemplatePdf(template);
+      await Printing.sharePdf(
+        bytes: bytes,
+        filename: _filename,
+        subject: 'SuiSakhi measurement sheet',
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save the measurement PDF.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _printPdf(BuildContext context) async {
+    try {
+      final bytes = await buildOrderMeasurementTemplatePdf(template);
+      await Printing.layoutPdf(
+        name: _filename,
+        format: PdfPageFormat.a4,
+        onLayout: (_) async => bytes,
+      );
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not print the measurement PDF.')),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('Measurement sheet · draft preview'),
     content: SizedBox(
       width: 720,
-      height: 680,
+      height: (MediaQuery.sizeOf(context).height * .72).clamp(300.0, 610.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -36,14 +73,34 @@ class OrderMeasurementTemplatePreviewDialog extends StatelessWidget {
               canChangeOrientation: false,
               canChangePageFormat: false,
               initialPageFormat: PdfPageFormat.a4,
-              allowPrinting: true,
+              allowPrinting: false,
               allowSharing: false,
-              useActions: true,
+              useActions: false,
               maxPageWidth: 600,
               loadingWidget: const Center(
                 child: CircularProgressIndicator.adaptive(),
               ),
             ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => _downloadPdf(context),
+                  icon: const Icon(Icons.download_outlined),
+                  label: const Text('Download PDF'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => _printPdf(context),
+                  icon: const Icon(Icons.print_outlined),
+                  label: const Text('Print'),
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -152,10 +209,10 @@ Future<Uint8List> buildOrderMeasurementTemplatePdf(
         ),
         pw.SizedBox(height: 6),
         pw.Text(
-          'Write measurements in inches. Keep the handwritten evidence with this order. All proposed rows remain optional until their measuring method is approved.',
-          style: const pw.TextStyle(fontSize: 8),
+          'Write measurements in inches. Check applicable rows against the selected design and keep this sheet with the original evidence.',
+          style: const pw.TextStyle(fontSize: 7),
         ),
-        pw.SizedBox(height: 10),
+        pw.SizedBox(height: 6),
         pw.Table(
           border: pw.TableBorder(
             horizontalInside: const pw.BorderSide(
@@ -190,7 +247,7 @@ pw.TableRow _tableHeader() => pw.TableRow(
   children: [
     for (final title in ['Row', 'ID', 'Measurement', 'Basis', 'Inches'])
       pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(vertical: 5, horizontal: 3),
+        padding: const pw.EdgeInsets.symmetric(vertical: 3, horizontal: 3),
         child: pw.Text(
           title,
           style: pw.TextStyle(fontSize: 8, fontWeight: pw.FontWeight.bold),
@@ -204,10 +261,10 @@ pw.TableRow _tableRow(_PrintRow row) => pw.TableRow(
     _cell('${row.sequence}', centered: true),
     _cell(row.id),
     _cell(row.label),
-    _cell('${row.basis}\n${row.condition}\n${row.method}', small: true),
+    _cell('${row.basis} · ${row.condition}', small: true),
     pw.Container(
-      height: 25,
-      padding: const pw.EdgeInsets.all(3),
+      height: 18,
+      padding: const pw.EdgeInsets.all(2),
       decoration: const pw.BoxDecoration(
         border: pw.Border(bottom: pw.BorderSide(width: .5)),
       ),
@@ -217,7 +274,7 @@ pw.TableRow _tableRow(_PrintRow row) => pw.TableRow(
 
 pw.Widget _cell(String text, {bool centered = false, bool small = false}) =>
     pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 4, horizontal: 3),
+      padding: const pw.EdgeInsets.symmetric(vertical: 2, horizontal: 3),
       child: pw.Text(
         text,
         textAlign: centered ? pw.TextAlign.center : pw.TextAlign.left,

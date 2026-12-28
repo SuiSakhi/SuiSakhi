@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:suisakhi/core/garment_measurement_catalog.dart';
@@ -98,6 +100,10 @@ void main() {
       );
       expect(pdf, isNotEmpty, reason: category.key);
       expect(String.fromCharCodes(pdf.take(5)), '%PDF-', reason: category.key);
+      final pageCount = RegExp(
+        r'/Type\s*/Page\b',
+      ).allMatches(latin1.decode(pdf)).length;
+      expect(pageCount, 1, reason: '${category.key} should fit one A4 page');
     }
   });
 

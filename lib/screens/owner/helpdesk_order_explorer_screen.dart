@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -119,10 +120,7 @@ class _HelpdeskOrderExplorerScreenState
       });
     }
     try {
-      final result = await WorkspaceCallable.call(
-        'listHelpdeskOrders',
-        <String, dynamic>{'limit': 500},
-      );
+      final result = await _callListHelpdeskOrders();
       final payload = Map<String, dynamic>.from(result.data as Map);
       final orders =
           (payload['orders'] as List<dynamic>? ?? const [])
@@ -145,9 +143,13 @@ class _HelpdeskOrderExplorerScreenState
       }
       setState(() {
         _loading = false;
-        _error = error.code == 'permission-denied'
-            ? 'Configured Helpdesk access is required to view customer orders.'
-            : 'Could not load orders. ${error.message ?? 'Please retry.'}';
+        _error = switch (error.code) {
+          'permission-denied' =>
+            'Configured Helpdesk access is required to view customer orders.',
+          'unauthenticated' =>
+            'Your sign-in session is unavailable. Sign in again, then retry.',
+          _ => 'Could not load orders. ${error.message ?? 'Please retry.'}',
+        };
       });
     } catch (_) {
       if (!mounted) return;
@@ -165,6 +167,28 @@ class _HelpdeskOrderExplorerScreenState
         _refreshQueued = false;
         _loadOrders(background: true);
       }
+    }
+  }
+
+  Future<dynamic> _callListHelpdeskOrders() async {
+    Future<dynamic> call() => WorkspaceCallable.call(
+      'listHelpdeskOrders',
+      <String, dynamic>{'limit': 500},
+    );
+
+    try {
+      return await call();
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code != 'unauthenticated') rethrow;
+      final auth = FirebaseAuth.instance;
+      var user = auth.currentUser;
+      user ??= await auth.authStateChanges().first.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => null,
+      );
+      if (user == null) rethrow;
+      await user.getIdToken(true);
+      return call();
     }
   }
 
@@ -918,7 +942,7 @@ class _HelpdeskOrderExplorerScreenState
                   stages: _tailoringStages(),
                   selectedStage: _selectedTailoringStage,
                   compact: true,
-                  compactTileHeight: 60,
+                  compactTileHeight: 74,
                   onStageSelected: (stage) => setState(() {
                     _selectedTailoringStage = stage;
                     _selectedStatusCategory = 'all';
@@ -940,7 +964,7 @@ class _HelpdeskOrderExplorerScreenState
                   stages: _serviceStages(_selectedOrderType),
                   selectedStage: _selectedServiceStage,
                   compact: true,
-                  compactTileHeight: 60,
+                  compactTileHeight: 74,
                   onStageSelected: (stage) => setState(() {
                     _selectedServiceStage = stage;
                     _selectedTailoringStage = 'all';

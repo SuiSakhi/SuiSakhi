@@ -42,7 +42,7 @@ class OrderPickupPhotoService {
       if (data.isEmpty) throw StateError('The selected photo is empty.');
       bytes = Uint8List.fromList(data);
     }
-    final url = await FirebaseStorageHelpers.putImageGetDownloadUrl(
+    await FirebaseStorageHelpers.putImage(
       ref: storageRef,
       file: ioFile,
       bytes: bytes,
@@ -51,10 +51,11 @@ class OrderPickupPhotoService {
         path: file.path,
       ),
       customMetadata: {'ownerUid': user.uid},
+      // The caller persists the private Storage path and the trusted order
+      // operation verifies the object with Admin SDK. A partner does not need
+      // read/download permission to finish the upload handoff.
+      verifyObjectVisibility: false,
     );
-    if (url == null || url.isEmpty) {
-      throw StateError('Could not upload the photo.');
-    }
     return storageRef.fullPath;
   }
 
