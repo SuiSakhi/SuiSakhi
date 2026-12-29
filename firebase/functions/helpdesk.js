@@ -465,7 +465,7 @@ exports.createCustomerSupportTicket = functions.https.onCall(async (data, contex
   const categories = new Set([
     "Order Issue", "Measurement Issue", "Fabric Issue", "Designer Issue",
     "Payment Issue", "Garment Care Issue", "Quick Care Issue",
-    "Delivery Issue", "Other",
+    "Delivery Issue", "Account Deletion Request", "Other",
   ]);
   const category = String(data && data.category || "").trim();
   const subject = String(data && data.subject || "").trim();
@@ -484,6 +484,10 @@ exports.createCustomerSupportTicket = functions.https.onCall(async (data, contex
   }
   if (requestType && (linkedOrderId || category !== "Other")) {
     fail("invalid-argument", "Service requests must be submitted without a linked order.");
+  }
+  if (category === "Account Deletion Request" &&
+      (linkedOrderId || linkedOrderType || requestType)) {
+    fail("invalid-argument", "Account deletion requests cannot be linked to an order.");
   }
 
   let requestDetails = null;

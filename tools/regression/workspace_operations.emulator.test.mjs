@@ -194,6 +194,35 @@ test('a verified note photo is shared with the Tailor and survives measurement s
   }
 });
 
+test('account deletion requests create unlinked Helpdesk tickets', async () => {
+  let ticketId;
+  try {
+    await assert.rejects(dispatch('createCustomerSupportTicket', {
+      customerName: 'Regression Customer',
+      category: 'Account Deletion Request',
+      subject: 'Request account deletion',
+      message: 'Please verify my identity and process my deletion request.',
+      linkedOrderId: 'must-not-be-linked',
+      linkedOrderType: 'tailoring',
+    }, auth('owner', phone)), {code: 'invalid-argument'});
+
+    const result = await dispatch('createCustomerSupportTicket', {
+      customerName: 'Regression Customer',
+      category: 'Account Deletion Request',
+      subject: 'Request account deletion',
+      message: 'Please verify my identity and process my deletion request.',
+    }, auth('owner', phone));
+    ticketId = result.ticketId;
+    const ticket = await db.collection('support_tickets').doc(ticketId).get();
+    assert.equal(ticket.get('customerUid'), 'owner');
+    assert.equal(ticket.get('category'), 'Account Deletion Request');
+    assert.equal(ticket.get('linkedOrderId'), null);
+    assert.equal(ticket.get('status'), 'Open');
+  } finally {
+    if (ticketId) await db.collection('support_tickets').doc(ticketId).delete();
+  }
+});
+
 test('bulk consultation is submitted through the UAT gateway to Helpdesk', async () => {
   let ticketId;
   try {

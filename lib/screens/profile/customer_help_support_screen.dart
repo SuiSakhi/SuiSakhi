@@ -1234,10 +1234,13 @@ class _TicketCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isOfflineServiceRequest = const {
+    final hasHelpdeskReference = const {
       'bulk_order',
       'dress_rental',
     }.contains(data['requestType']);
+    final isAccountDeletionRequest =
+        data['category'] == 'Account Deletion Request';
+    final isOfflineServiceRequest = hasHelpdeskReference;
     final status = data['status']?.toString() ?? 'Open';
     final isClosed =
         status == 'Closed' ||
@@ -1277,7 +1280,7 @@ class _TicketCard extends StatelessWidget {
             '${data['category'] ?? 'Other'} · ${_dateLabel(_orderDate(data)) ?? 'Submitted'}',
             style: const TextStyle(color: _supportMuted, fontSize: 12),
           ),
-          if (isOfflineServiceRequest) ...[
+          if (hasHelpdeskReference || isAccountDeletionRequest) ...[
             const SizedBox(height: 5),
             SelectableText(
               'Helpdesk reference: $id',

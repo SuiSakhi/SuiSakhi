@@ -17,6 +17,7 @@ class CustomerSupportService {
     'Garment Care Issue',
     'Quick Care Issue',
     'Delivery Issue',
+    'Account Deletion Request',
     'Other',
   ];
 
@@ -28,6 +29,7 @@ class CustomerSupportService {
     'Garment Care Issue' => 'garment_care',
     'Quick Care Issue' => 'quick_care',
     'Delivery Issue' => 'delivery',
+    'Account Deletion Request' => 'customer_support',
     _ => 'customer_support',
   };
 

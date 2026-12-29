@@ -2794,6 +2794,7 @@ service cloud.firestore {
           'Garment Care Issue',
           'Quick Care Issue',
           'Delivery Issue',
+          'Account Deletion Request',
           'Other'
         ]
         && request.resource.data.subject is string
@@ -2802,6 +2803,16 @@ service cloud.firestore {
         && request.resource.data.message is string
         && request.resource.data.message.size() >= 5
         && request.resource.data.message.size() <= 2000
+        && (
+          request.resource.data.category != 'Account Deletion Request'
+          || (
+            request.resource.data.linkedOrderId == null
+            && (
+              !request.resource.data.keys().hasAny(['linkedOrderType'])
+              || request.resource.data.linkedOrderType == null
+            )
+          )
+        )
         && (
           (
             request.resource.data.linkedOrderId == null
