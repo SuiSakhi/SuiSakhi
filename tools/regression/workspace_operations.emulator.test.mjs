@@ -193,3 +193,23 @@ test('a verified note photo is shared with the Tailor and survives measurement s
     await ref.delete();
   }
 });
+
+test('bulk consultation is submitted through the UAT gateway to Helpdesk', async () => {
+  let ticketId;
+  try {
+    const result = await dispatch('createCustomerSupportTicket', {
+      customerName: 'Regression Customer', category: 'Other',
+      subject: 'Bulk order request · Wedding',
+      message: 'Offline quotation request — Bulk Orders',
+      requestType: 'bulk_order',
+      requestDetails: {packageType: 'Wedding Package', eventType: 'Wedding', outfitCount: 25},
+    }, auth('regression-customer', phone));
+    ticketId = result.ticketId;
+    const ticket = await db.collection('support_tickets').doc(ticketId).get();
+    assert.equal(ticket.get('customerUid'), 'regression-customer');
+    assert.equal(ticket.get('requestType'), 'bulk_order');
+    assert.equal(ticket.get('status'), 'Open');
+  } finally {
+    if (ticketId) await db.collection('support_tickets').doc(ticketId).delete();
+  }
+});

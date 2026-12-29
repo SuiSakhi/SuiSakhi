@@ -32,17 +32,16 @@
     "platforms": {
       "android": {
         "default": {
-          "projectId": "suisakhitest",
-          "appId": "1:867714366330:android:95c9011715a3b2244ef4c3",
+          "projectId": "suisakhi-prod",
+          "appId": "1:563529524313:android:d91c751b46d3ba3c373d48",
           "fileOutput": "android/app/google-services.json"
         }
       },
       "dart": {
         "lib/firebase_options.dart": {
-          "projectId": "suisakhitest",
+          "projectId": "suisakhi-prod",
           "configurations": {
-            "android": "1:867714366330:android:95c9011715a3b2244ef4c3",
-            "web": "1:867714366330:web:83c68346ec56bb214ef4c3"
+            "android": "1:563529524313:android:d91c751b46d3ba3c373d48"
           }
         }
       }

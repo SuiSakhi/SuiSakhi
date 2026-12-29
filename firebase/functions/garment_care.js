@@ -706,6 +706,25 @@ function makeGarmentCareOrderNumber(pincode, sequence) {
 function roundCareMoney(value) {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
+function configuredCareRate(policy, serviceId, itemTypeCode, hygieneRequested) {
+  const base = (policy.serviceRates || {})[serviceId];
+  if (!base) fail("failed-precondition", `No active estimate is configured for ${SERVICES[serviceId]}.`);
+  const rate = ((policy.itemTypeRates || {})[serviceId] || {})[itemTypeCode] || base;
+  if (!hygieneRequested || !HYGIENE_TREATMENT_SERVICE_IDS.has(serviceId)) return rate;
+  const washBase = (policy.serviceRates || {}).antibacterial_wash;
+  if (!washBase) fail("failed-precondition", "Antibacterial wash is currently unavailable. Remove it and retry.");
+  const wash = ((policy.itemTypeRates || {}).antibacterial_wash || {})[itemTypeCode] || washBase;
+  for (const value of [rate.customerAmount, rate.partnerAmount, wash.customerAmount, wash.partnerAmount]) {
+    if (value == null || value === "" || !Number.isFinite(Number(value)) || Number(value) < 0) {
+      fail("failed-precondition", "The selected service price is incomplete.");
+    }
+  }
+  return {
+    customerAmount: roundCareMoney(Number(rate.customerAmount) + Number(wash.customerAmount)),
+    partnerAmount: roundCareMoney(Number(rate.partnerAmount) + Number(wash.partnerAmount)),
+  };
+}
+
 function careRateBreakdown(policy, rate, additionalServiceFee = 0) {
   const customerAmount = Number(rate && rate.customerAmount);
   const partnerAmount = Number(rate && rate.partnerAmount);
@@ -958,8 +977,10 @@ function partnerCoversPickupWindow(profile, slot, preferredPickupAt) {
   return careSchedule.coversPickupWindow(settings, slot, preferredPickupAt);
 }
 
-function isGarmentCareWithinWorkingHours(profile, now = new Date()) {
-  return careSchedule.isWithinWorkingHours(garmentCareOperational(profile), now);
+// The online toggle controls dispatch. A future pickup is checked against
+// working hours for its selected window separately.
+function isGarmentCareOnline(profile) {
+  return garmentCareOperational(profile).availableForOrders === true;
 }
 
 function isPickupWindowPending(shipment, now = new Date()) {
@@ -1008,7 +1029,7 @@ function hasCareServiceCapability(profile, serviceId) {
   return required.some((capability) => hasCareCapability(profile, capability));
 }
 
-async function automaticGarmentCarePartners(now = new Date()) {
+async function automaticGarmentCarePartners() {
   const snapshot = await db.collectionGroup("profiles")
     .where("role", "==", "partner")
     .where("partnerType", "==", "garmentCare")
@@ -1027,8 +1048,9 @@ async function automaticGarmentCarePartners(now = new Date()) {
     priority: Number(garmentCareOperational(doc.data()).adminPriority) || 0,
   }))
     .filter((partner) => isApprovedGarmentCarePartner(partner.profile) &&
-      isGarmentCareWithinWorkingHours(partner.profile, now))
-    .sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name));
+      isGarmentCareOnline(partner.profile))
+    .sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name) ||
+      a.accountId.localeCompare(b.accountId) || a.profileId.localeCompare(b.profileId));
 }
 
 async function autoAssignGarmentCarePickup(shipmentRef, partner, now) {
@@ -1043,7 +1065,7 @@ async function autoAssignGarmentCarePickup(shipmentRef, partner, now) {
         shipment.get("status") !== "queued" || !profile.exists) return false;
     const profileData = profile.data() || {};
     if (!isApprovedGarmentCarePartner(profileData) ||
-        !isGarmentCareWithinWorkingHours(profileData, now) ||
+        !isGarmentCareOnline(profileData) ||
         !hasCareCapability(profileData, "garmentCare.pickupDelivery") ||
         !partnerCoversPickupWindow(profileData, shipment.get("pickupSlot"), shipment.get("preferredPickupAt")) ||
         !isPickupWindowPending(shipment.data(), now)) return false;
@@ -1082,7 +1104,7 @@ async function autoOfferGarmentCareJob(jobRef, partner, now) {
     const profile = profileSnap.data() || {};
     if ((job.status !== "queued" && job.status !== "rejected") ||
         job.dispatchEligible !== true || !isApprovedGarmentCarePartner(profile) ||
-        !isGarmentCareWithinWorkingHours(profile, now) ||
+        !isGarmentCareOnline(profile) ||
         !hasCareServiceCapability(profile, job.serviceId)) return false;
 
     const reassignFromAccountId = text(job.reassignmentFromPartnerAccountId, 128);
@@ -1270,15 +1292,33 @@ async function reconcileCompletedGarmentCareInvoices() {
   return reconciled;
 }
 
+async function loadCareRoutingQueue(collection, filters, cursorKey) {
+  const stateRef = db.doc("config/garmentCareRoutingState");
+  const state = await stateRef.get();
+  let cursor = text(state.get(cursorKey), 128);
+  let query = db.collection(collection);
+  for (const [field, operator, value] of filters) query = query.where(field, operator, value);
+  query = query.orderBy(admin.firestore.FieldPath.documentId()).limit(100);
+  const docs = [];
+  for (let page = 0; page < 5; page++) {
+    const snapshot = await (cursor ? query.startAfter(cursor) : query).get();
+    docs.push(...snapshot.docs);
+    if (snapshot.size < 100) { cursor = ""; break; }
+    cursor = snapshot.docs[snapshot.docs.length - 1].id;
+  }
+  await stateRef.set({[cursorKey]: cursor, updatedAt: SERVER_TIMESTAMP()}, {merge: true});
+  return docs;
+}
+
 async function runAutomaticGarmentCareRouting({
   pickupShipmentIds = null,
   serviceJobIds = null,
   skipInvoiceReconciliation = false,
+  now = new Date(),
 } = {}) {
   const invoiceReconciliations = skipInvoiceReconciliation
     ? 0 : await reconcileCompletedGarmentCareInvoices();
-  const now = new Date();
-  const partners = await automaticGarmentCarePartners(now);
+  const partners = await automaticGarmentCarePartners();
   if (!partners.length) return { pickupAssignments: 0, serviceOffers: 0, invoiceReconciliations };
   let pickupAssignments = 0;
   let serviceOffers = 0;
@@ -1290,23 +1330,17 @@ async function runAutomaticGarmentCareRouting({
     : null;
   const [pickups, jobs] = await Promise.all([
     scopedPickupIds === null
-      ? db.collection("garment_care_shipments")
-        .where("shipmentType", "==", "customer_pickup")
-        .where("status", "==", "queued")
-        .limit(100)
-        .get()
-        .then((snapshot) => snapshot.docs)
+      ? loadCareRoutingQueue("garment_care_shipments", [
+        ["shipmentType", "==", "customer_pickup"], ["status", "==", "queued"],
+      ], "pickupCursor")
       : Promise.all(scopedPickupIds.map((id) =>
         db.collection("garment_care_shipments").doc(id).get()))
         .then((docs) => docs.filter((shipment) => shipment.exists &&
           shipment.get("shipmentType") === "customer_pickup" && shipment.get("status") === "queued")),
     scopedJobIds === null
-      ? db.collection("garment_care_service_jobs")
-        .where("status", "in", ["queued", "rejected"])
-        .where("dispatchEligible", "==", true)
-        .limit(100)
-        .get()
-        .then((snapshot) => snapshot.docs)
+      ? loadCareRoutingQueue("garment_care_service_jobs", [
+        ["status", "in", ["queued", "rejected"]], ["dispatchEligible", "==", true],
+      ], "serviceCursor")
       : Promise.all(scopedJobIds.map((id) =>
         db.collection("garment_care_service_jobs").doc(id).get()))
         .then((docs) => docs.filter((job) => job.exists &&
@@ -1389,8 +1423,13 @@ exports.publishGarmentCarePricingVersion = functions.https.onCall(async (data, c
     fail("invalid-argument", "Provide valid service rates, percentages, fixed fees and logistics amount.");
   }
   const serviceRates = {};
-  for (const serviceId of REQUIRED_SERVICE_IDS) {
+  for (const serviceId of Object.keys(inputRates)) {
+    if (!REQUIRED_SERVICE_IDS.includes(serviceId)) fail("invalid-argument", "Unknown service rate.");
     const rate = inputRates[serviceId] || {};
+    if (rate.customerAmount == null || rate.partnerAmount == null ||
+        rate.customerAmount === "" || rate.partnerAmount === "") {
+      fail("invalid-argument", `Complete both prices for ${SERVICES[serviceId]}, or omit the service.`);
+    }
     const customerAmount = Number(rate.customerAmount);
     const partnerAmount = Number(rate.partnerAmount);
     const minimumCustomerAmount = roundCareMoney(partnerAmount *
@@ -1402,9 +1441,10 @@ exports.publishGarmentCarePricingVersion = functions.https.onCall(async (data, c
     }
     serviceRates[serviceId] = { customerAmount, partnerAmount, pricingUnit: "per_item" };
   }
+  if (!Object.keys(serviceRates).length) fail("invalid-argument", "Configure at least one service price.");
   const itemTypeRates = {};
   for (const [serviceId, overrides] of Object.entries(inputItemTypeRates)) {
-    if (!REQUIRED_SERVICE_IDS.includes(serviceId) || !overrides || typeof overrides !== "object") {
+    if (!serviceRates[serviceId] || !overrides || typeof overrides !== "object") {
       fail("invalid-argument", "Garment-type rates must belong to a configured service.");
     }
     itemTypeRates[serviceId] = {};
@@ -1947,17 +1987,21 @@ exports.getCustomerGarmentCarePricing = functions.https.onCall(async (_data, con
   const policy = version.data() || {};
   const rates = {};
   for (const serviceId of REQUIRED_SERVICE_IDS) {
-    const rate = (policy.serviceRates || {})[serviceId] || {};
+    const rate = (policy.serviceRates || {})[serviceId];
+    if (!rate || rate.customerAmount == null || rate.customerAmount === "") continue;
     const customerAmount = Number(rate.customerAmount);
     if (!Number.isFinite(customerAmount) || customerAmount < 0) {
-      fail("failed-precondition", "The active Garment Care rate card is incomplete.");
+      continue;
     }
     rates[serviceId] = { customerAmount, pricingUnit: "per_item" };
   }
   const itemTypeRates = {};
   for (const [serviceId, overrides] of Object.entries(policy.itemTypeRates || {})) {
+    if (!rates[serviceId]) continue;
     itemTypeRates[serviceId] = {};
     for (const [itemTypeCode, rate] of Object.entries(overrides || {})) {
+      if (!rate || rate.customerAmount == null || rate.customerAmount === "" ||
+          !Number.isFinite(Number(rate.customerAmount)) || Number(rate.customerAmount) < 0) continue;
       itemTypeRates[serviceId][itemTypeCode] = {
         customerAmount: Number(rate.customerAmount) || 0,
         pricingUnit: "per_item",
@@ -2156,6 +2200,23 @@ exports.createGarmentCareOrder = functions.https.onCall(async (data, context) =>
     }
     schedules[groupCode] = { preferredPickupAt: at, pickupSlot: slot };
   }
+  // Reject before committing a new request when no online approved partner
+  // can cover its pickup and each requested care service.
+  const onlinePartners = await automaticGarmentCarePartners();
+  for (const line of normalizedLines) {
+    for (const step of line.serviceSteps) {
+      if (!onlinePartners.some(partner => hasCareServiceCapability(partner.profile, step.serviceId))) {
+        fail("failed-precondition", "No Garment Care partner is currently available for this service. Please try again tomorrow or contact SuiSakhi support.");
+      }
+    }
+    for (const groupCode of new Set(line.serviceSteps.map(step => step.groupCode))) {
+      const schedule = schedules[groupCode];
+      if (!onlinePartners.some(partner => hasCareCapability(partner.profile, "garmentCare.pickupDelivery") &&
+          partnerCoversPickupWindow(partner.profile, schedule.pickupSlot, schedule.preferredPickupAt))) {
+        fail("failed-precondition", "No Garment Care partner is currently available for this pickup window. Please try another day or contact SuiSakhi support.");
+      }
+    }
+  }
 
   const groups = new Map(serviceGroupCodes.map((code) => {
     const orderRef = db.collection("garment_care_orders").doc();
@@ -2246,10 +2307,14 @@ exports.createGarmentCareOrder = functions.https.onCall(async (data, context) =>
         deliveryGroup.itemIds.push(itemId);
         deliveryGroup.jobIds.push(jobId);
         deliveryGroup.serviceIds.add(step.serviceId);
-        const rate = ((pricingPolicy.itemTypeRates || {})[step.serviceId] || {})[line.itemTypeCode] ||
-          (pricingPolicy.serviceRates || {})[step.serviceId] || {};
+        if (!(pricingPolicy.serviceRates || {})[step.serviceId]) {
+          fail("failed-precondition", `No active estimate is configured for ${SERVICES[step.serviceId]}.`);
+        }
+        const rate = configuredCareRate(pricingPolicy, step.serviceId, line.itemTypeCode,
+          line.hygieneWashRequested);
         const customerRate = Number(rate.customerAmount);
-        if (!Number.isFinite(customerRate) || customerRate < 0) {
+        if (rate.customerAmount == null || rate.customerAmount === "" ||
+            !Number.isFinite(customerRate) || customerRate < 0) {
           fail("failed-precondition", `No active estimate is configured for ${SERVICES[step.serviceId]}.`);
         }
         const pricingParts = careRateBreakdown(pricingPolicy, rate);
@@ -3899,25 +3964,21 @@ exports.respondToGarmentCareItemRevision = functions.https.onCall(async (data, c
         const pricing = versionId ? await tx.get(db.collection("garment_care_pricing_versions").doc(versionId)) : null;
         if (!pricing || !pricing.exists) fail("failed-precondition", "The order pricing version is unavailable.");
         const pricingData = pricing.data() || {};
-        const itemRate = ((pricingData.itemTypeRates || {})[replacement] || {})[itemType];
-        const baseRate = (pricingData.serviceRates || {})[replacement];
-        const customerAmount = Number(itemRate && itemRate.customerAmount != null ? itemRate.customerAmount : baseRate && baseRate.customerAmount);
-        if (!Number.isFinite(customerAmount)) fail("failed-precondition", "No active estimate is configured for that replacement service.");
+        configuredCareRate(pricingData, replacement, itemType, job.get("hygieneWashRequested"));
         const groupJobs = await tx.get(db.collection("garment_care_service_jobs")
           .where("orderId", "==", job.get("orderId")).where("deliveryGroupId", "==", job.get("deliveryGroupId")));
         if (groupJobs.docs.some((candidate) => candidate.id !== job.id &&
             candidate.get("status") !== "cancelled" && candidate.get("serviceId") === replacement)) {
           fail("invalid-argument", "This service is already included in the garment's care plan.");
         }
-        const rates = pricingData.serviceRates || {};
-        const itemRates = pricingData.itemTypeRates || {};
         const configuredRates = groupJobs.docs
           .filter((candidate) => candidate.get("status") !== "cancelled")
           .map((candidate) => {
             const serviceId = candidate.id === job.id ? replacement : candidate.get("serviceId");
             const candidateType = candidate.get("itemTypeCode") || "other";
-            const rate = itemRates[serviceId] && itemRates[serviceId][candidateType] || rates[serviceId] || {};
-            if (!Number.isFinite(Number(rate.customerAmount)) || Number(rate.customerAmount) < 0) {
+            const rate = configuredCareRate(pricingData, serviceId, candidateType,
+              candidate.get("hygieneWashRequested"));
+            if (rate.customerAmount == null || !Number.isFinite(Number(rate.customerAmount)) || Number(rate.customerAmount) < 0) {
               fail("failed-precondition", `No active estimate is configured for ${SERVICES[serviceId] || "this service"}.`);
             }
             return rate;
@@ -3952,7 +4013,9 @@ exports.respondToGarmentCareItemRevision = functions.https.onCall(async (data, c
         }
       }
       tx.update(jobRef, {
-        ...(decision === "change" ? { serviceId: replacement, serviceName: SERVICES[replacement] } : {}),
+        ...(decision === "change" ? { serviceId: replacement, serviceName: SERVICES[replacement],
+          hygieneWashRequested: job.get("hygieneWashRequested") === true &&
+            HYGIENE_TREATMENT_SERVICE_IDS.has(replacement) } : {}),
         status: "queued", dispatchEligible: true,
         acceptedAt: admin.firestore.FieldValue.delete(),
         inspectionStartedAt: admin.firestore.FieldValue.delete(),
@@ -4617,8 +4680,8 @@ exports.submitGarmentCareInspectionQuote = functions.runWith({ timeoutSeconds: 1
       : null;
     if (!version || !version.exists) fail("failed-precondition", "The order's approved pricing version is unavailable.");
     const policy = version.data() || {};
-    const configuredRate = ((policy.itemTypeRates || {})[job.serviceId] || {})[job.itemTypeCode] ||
-      (policy.serviceRates || {})[job.serviceId] || {};
+    const configuredRate = configuredCareRate(policy, job.serviceId, job.itemTypeCode,
+      job.hygieneWashRequested);
     const baseServiceAmount = Number(configuredRate.customerAmount);
     const basePartnerAmount = Number(configuredRate.partnerAmount);
     const taxPercent = Number(policy.taxPercent);
@@ -5475,6 +5538,9 @@ exports.autoRouteGarmentCareOrders = functions.pubsub
     console.log("Automatic Garment Care routing sweep completed", result);
     return result;
   });
+
+// Internal entry point for the UAT routing scheduler.
+exports.runAutomaticGarmentCareRouting = runAutomaticGarmentCareRouting;
 
 async function issueGarmentCareInvoiceAfterConsent(orderId, deliveryGroupId) {
   const orderRef = db.collection("garment_care_orders").doc(orderId);

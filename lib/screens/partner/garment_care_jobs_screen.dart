@@ -17,6 +17,7 @@ import '../../core/garment_care_guidance.dart';
 import '../../models/garment_care_completion_template.dart';
 import '../../models/garment_care_domain.dart';
 import '../../services/garment_care_service.dart';
+import '../../services/firebase_storage_helpers.dart';
 import '../../widgets/orders/care_voice_note_link.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_availability_card.dart';
@@ -3397,15 +3398,15 @@ class _PartnerInspectionFormState extends State<_PartnerInspectionForm> {
       if (uid.isEmpty) throw StateError('Sign in again before saving a photo.');
       final path =
           'garment_care_evidence/${inspectionContext['orderId']}/inspection/${widget.jobId}/${inspectionContext['garmentId']}/$uid/${DateTime.now().microsecondsSinceEpoch}.jpg';
-      await FirebaseStorage.instance
-          .ref(path)
-          .putFile(
-            File(image.path),
-            SettableMetadata(
-              contentType: 'image/jpeg',
-              customMetadata: {'partnerUid': uid, 'jobId': widget.jobId},
-            ),
-          );
+      final uploadedUrl = await FirebaseStorageHelpers.putImageGetDownloadUrl(
+        ref: FirebaseStorage.instance.ref(path),
+        file: File(image.path),
+        contentType: 'image/jpeg',
+        customMetadata: {'partnerUid': uid, 'jobId': widget.jobId},
+      );
+      if (uploadedUrl == null || uploadedUrl.isEmpty) {
+        throw StateError('The inspection photo could not be uploaded.');
+      }
       if (mounted) setState(() => _evidencePath = path);
     } catch (error) {
       if (context.mounted) {
@@ -3890,20 +3891,21 @@ class _ShipmentActionState extends State<_ShipmentAction> {
           final stamp = DateTime.now().microsecondsSinceEpoch;
           final path =
               'garment_care_evidence/${shipment['orderId']}/${widget.shipmentId}/$garmentId/$currentUid/$stamp.jpg';
-          await FirebaseStorage.instance
-              .ref(path)
-              .putFile(
-                File(image.path),
-                SettableMetadata(
-                  contentType: 'image/jpeg',
-                  customMetadata: {
-                    'partnerUid': currentUid,
-                    'orderId': shipment['orderId'].toString(),
-                    'shipmentId': widget.shipmentId,
-                    'garmentId': garmentId,
-                  },
-                ),
+          final uploadedUrl =
+              await FirebaseStorageHelpers.putImageGetDownloadUrl(
+                ref: FirebaseStorage.instance.ref(path),
+                file: File(image.path),
+                contentType: 'image/jpeg',
+                customMetadata: {
+                  'partnerUid': currentUid,
+                  'orderId': shipment['orderId'].toString(),
+                  'shipmentId': widget.shipmentId,
+                  'garmentId': garmentId,
+                },
               );
+          if (uploadedUrl == null || uploadedUrl.isEmpty) {
+            throw StateError('The pickup photo could not be uploaded.');
+          }
           evidence[garmentId] = path;
         }
       }
@@ -4623,6 +4625,18 @@ class GarmentCareCustodyScreen extends StatelessWidget {
   final String focusSubOrderNumber;
   final String focusShipmentId;
 
+  String get _description => paymentPendingOnly
+      ? 'Review each completed garment sub-order awaiting customer payment. Delivery becomes available after its invoice is paid.'
+      : deliveryPartnerOnly
+      ? 'Accept or decline assigned returns, confirm garment handover, start customer delivery and verify the Customer PIN.'
+      : readyDeliveryOnly
+      ? 'These paid garment sub-orders are ready to hand over to the Customer.'
+      : focusOrderId.isNotEmpty
+      ? 'Review the payment or delivery task for this garment sub-order.'
+      : pickupOnly
+      ? 'Review the garments in each pickup request. Accept the garments you can safely handle, or reject them with a reason.'
+      : 'Review each pickup, Partner transfer or Customer delivery here. Customer delivery is available only after every final invoice is paid.';
+
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: GarmentCareColors.background,
@@ -4644,19 +4658,6 @@ class GarmentCareCustodyScreen extends StatelessWidget {
     body: ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Text(
-          paymentPendingOnly
-              ? 'Review each completed garment sub-order awaiting customer payment. Delivery becomes available after its invoice is paid.'
-              : deliveryPartnerOnly
-              ? 'Accept or decline assigned returns, confirm garment handover, start customer delivery and verify the Customer PIN.'
-              : readyDeliveryOnly
-              ? 'These paid garment sub-orders are ready to hand over to the Customer.'
-              : focusOrderId.isNotEmpty
-              ? 'Review the payment or delivery task for this garment sub-order.'
-              : pickupOnly
-              ? 'Review the garments in each pickup request. Accept the garments you can safely handle, or reject them with a reason.'
-              : 'Review each pickup, Partner transfer or Customer delivery here. Customer delivery is available only after every final invoice is paid.',
-        ),
         if (focusOrderNumber.isNotEmpty || focusSubOrderNumber.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text(
@@ -4668,9 +4669,9 @@ class GarmentCareCustodyScreen extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ],
-        const SizedBox(height: 12),
         if (deliveryPartnerOnly)
           _ShipmentStreamSection(
+            description: _description,
             title: 'Today’s Garment Care deliveries',
             stream: GarmentCareService.deliveryPartnerShipments(
               accountId: accountId,
@@ -4705,8 +4706,8 @@ class GarmentCareCustodyScreen extends StatelessWidget {
             focusShipmentId: focusShipmentId,
           ),
         if (!deliveryPartnerOnly && !pickupOnly) ...[
-          const SizedBox(height: 16),
           _ShipmentStreamSection(
+            description: _description,
             title: paymentPendingOnly
                 ? 'Garment sub-orders awaiting customer payment'
                 : readyDeliveryOnly
@@ -4764,6 +4765,7 @@ class GarmentCareDeliveryWorkSection extends StatelessWidget {
 class _ShipmentStreamSection extends StatelessWidget {
   const _ShipmentStreamSection({
     required this.title,
+    this.description,
     required this.stream,
     required this.accountId,
     required this.profileId,
@@ -4781,6 +4783,7 @@ class _ShipmentStreamSection extends StatelessWidget {
   });
 
   final String title;
+  final String? description;
   final Stream<QuerySnapshot<Map<String, dynamic>>> stream;
   final String accountId;
   final String profileId;
@@ -4797,147 +4800,280 @@ class _ShipmentStreamSection extends StatelessWidget {
   final String focusShipmentId;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(title, style: Theme.of(context).textTheme.titleMedium),
-      const SizedBox(height: 8),
-      StreamBuilder(
-        stream: stream,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Text(
-              'Could not load shipments. ${_careLoadError(snapshot.error)}',
-            );
-          }
-          if (!snapshot.hasData) return const LinearProgressIndicator();
-          final shipments = snapshot.data!.docs
-              .where((shipment) {
-                final record = shipment.data();
-                if (focusOrderId.isNotEmpty &&
-                    record['orderId']?.toString() != focusOrderId) {
-                  return false;
-                }
-                if (focusDeliveryGroupId.isNotEmpty &&
-                    record['deliveryGroupId']?.toString() !=
-                        focusDeliveryGroupId) {
-                  return false;
-                }
-                if (focusShipmentId.isNotEmpty &&
-                    shipment.id != focusShipmentId) {
-                  return false;
-                }
-                if (deliveryPartnerOnly) {
-                  return record['shipmentType'] == 'customer_return' &&
-                      record['deliveryPartnerType'] == 'deliveryPartner' &&
-                      record['deliveryPartnerAccountId'] == accountId &&
-                      record['deliveryPartnerProfileId'] == profileId &&
-                      ['planned', 'inTransit'].contains(record['status']);
-                }
-                if (incoming) {
-                  return (!pickupOnly ||
-                          record['shipmentType'] == 'customer_pickup') &&
-                      _isPartnerIncomingHandover(record);
-                }
-                return paymentPendingOnly
-                    ? _isPartnerPaymentPending(record)
-                    : readyDeliveryOnly
-                    ? _isPartnerReadyDelivery(record)
-                    : customerDeliveryOnly
-                    ? _isPartnerCustomerDeliveryPinTask(record)
-                    : _isPartnerOutgoingAction(record);
-              })
-              .toList(growable: false);
-          if (shipments.isEmpty) {
-            final pickupWasReceived =
-                incoming &&
-                snapshot.data!.docs.any((shipment) {
-                  final record = shipment.data();
-                  return record['shipmentType'] == 'customer_pickup' &&
-                      record['status'] == 'delivered';
-                });
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  focusOrderNumber.isNotEmpty
-                      ? 'No payment or handover task is ready for Order $focusOrderNumber${focusSubOrderNumber.isEmpty ? '' : ' · Sub-order $focusSubOrderNumber'}. If this garment’s services are complete, refresh shortly; otherwise continue the remaining service step.'
-                      : paymentPendingOnly
-                      ? 'No garment sub-orders are waiting for customer payment right now.'
-                      : readyDeliveryOnly
-                      ? 'No paid garment sub-orders are ready for delivery right now.'
-                      : pickupOnly
-                      ? 'No pickup requests need action right now.'
-                      : deliveryPartnerOnly
-                      ? 'No Garment Care delivery assignments need action right now.'
-                      : pickupWasReceived
-                      ? 'Pickup is confirmed. Any service work assigned to this shop is ready in Today’s Work.'
-                      : incoming
-                      ? 'No incoming handover needs confirmation.'
-                      : 'No outgoing handover needs confirmation.',
-                ),
-                if (pickupWasReceived && !pickupOnly)
-                  TextButton.icon(
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    label: const Text('Back to Today’s Work'),
-                  ),
-              ],
-            );
-          }
-          final grouped =
-              <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
-          for (final shipment in shipments) {
+  Widget build(BuildContext context) => StreamBuilder(
+    stream: stream,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return Text(
+          'Could not load shipments. ${_careLoadError(snapshot.error)}',
+        );
+      }
+      if (!snapshot.hasData) return const LinearProgressIndicator();
+      final shipments = snapshot.data!.docs
+          .where((shipment) {
             final record = shipment.data();
-            final otherPartner = incoming
-                ? record['fromPartnerAccountId']?.toString() ?? ''
-                : record['toPartnerAccountId']?.toString() ?? '';
-            final key = [
-              record['orderNumber'] ?? record['orderId'] ?? '',
-              record['shipmentType'] ?? '',
-              record['status'] ?? '',
-              record['deliveryMode'] ?? '',
-              otherPartner,
-            ].join('|');
-            grouped
-                .putIfAbsent(
-                  key,
-                  () => <QueryDocumentSnapshot<Map<String, dynamic>>>[],
-                )
-                .add(shipment);
-          }
-          return Column(
-            children: [
-              for (final transferGroup in grouped.values)
-                if (transferGroup.length == 1)
-                  _CustodyShipmentCard(
-                    key: ValueKey(
-                      '${incoming ? 'in' : 'out'}_${transferGroup.first.id}',
-                    ),
-                    shipmentId: transferGroup.first.id,
-                    data: transferGroup.first.data(),
-                    accountId: accountId,
-                    profileId: profileId,
-                    incoming: incoming,
-                    deliveryPartnerOnly: deliveryPartnerOnly,
-                  )
-                else
-                  _GroupedCustodyTransferCard(
-                    key: ValueKey(
-                      '${incoming ? 'in' : 'out'}_${transferGroup.first.id}_group',
-                    ),
-                    shipments: transferGroup,
-                    accountId: accountId,
-                    profileId: profileId,
-                    incoming: incoming,
-                    deliveryPartnerOnly: deliveryPartnerOnly,
-                  ),
-            ],
+            if (focusOrderId.isNotEmpty &&
+                record['orderId']?.toString() != focusOrderId) {
+              return false;
+            }
+            if (focusDeliveryGroupId.isNotEmpty &&
+                record['deliveryGroupId']?.toString() != focusDeliveryGroupId) {
+              return false;
+            }
+            if (focusShipmentId.isNotEmpty && shipment.id != focusShipmentId) {
+              return false;
+            }
+            if (deliveryPartnerOnly) {
+              return record['shipmentType'] == 'customer_return' &&
+                  record['deliveryPartnerType'] == 'deliveryPartner' &&
+                  record['deliveryPartnerAccountId'] == accountId &&
+                  record['deliveryPartnerProfileId'] == profileId &&
+                  ['planned', 'inTransit'].contains(record['status']);
+            }
+            if (incoming) {
+              return (!pickupOnly ||
+                      record['shipmentType'] == 'customer_pickup') &&
+                  _isPartnerIncomingHandover(record);
+            }
+            return paymentPendingOnly
+                ? _isPartnerPaymentPending(record)
+                : readyDeliveryOnly
+                ? _isPartnerReadyDelivery(record)
+                : customerDeliveryOnly
+                ? _isPartnerCustomerDeliveryPinTask(record)
+                : _isPartnerOutgoingAction(record);
+          })
+          .toList(growable: false);
+      if (shipments.isEmpty) {
+        final pickupWasReceived =
+            incoming &&
+            !pickupOnly &&
+            snapshot.data!.docs.any(
+              (shipment) =>
+                  shipment.data()['shipmentType'] == 'customer_pickup' &&
+                  shipment.data()['status'] == 'delivered',
+            );
+        if (pickupWasReceived) {
+          return TextButton.icon(
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: const Icon(Icons.arrow_back_rounded),
+            label: const Text('Back to Today’s Work'),
           );
-        },
-      ),
-    ],
+        }
+        return const SizedBox.shrink();
+      }
+      final grouped =
+          <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
+      for (final shipment in shipments) {
+        final record = shipment.data();
+        final otherPartner = incoming
+            ? record['fromPartnerAccountId']?.toString() ?? ''
+            : record['toPartnerAccountId']?.toString() ?? '';
+        final key = [
+          record['orderNumber'] ?? record['orderId'] ?? '',
+          record['deliveryGroupId'] ?? '',
+          record['shipmentType'] ?? '',
+          record['status'] ?? '',
+          record['deliveryMode'] ?? '',
+          otherPartner,
+        ].join('|');
+        grouped
+            .putIfAbsent(
+              key,
+              () => <QueryDocumentSnapshot<Map<String, dynamic>>>[],
+            )
+            .add(shipment);
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 12),
+          Text(title, style: Theme.of(context).textTheme.titleMedium),
+          if (description != null) Text(description!),
+          const SizedBox(height: 8),
+          for (final transferGroup in grouped.values)
+            if (transferGroup.length == 1)
+              _CustodyShipmentCard(
+                key: ValueKey(
+                  '${incoming ? 'in' : 'out'}_${transferGroup.first.id}',
+                ),
+                shipmentId: transferGroup.first.id,
+                data: transferGroup.first.data(),
+                accountId: accountId,
+                profileId: profileId,
+                incoming: incoming,
+                deliveryPartnerOnly: deliveryPartnerOnly,
+              )
+            else if (!incoming &&
+                transferGroup.length > 1 &&
+                transferGroup.every(
+                  (shipment) =>
+                      _isPartnerCustomerDeliveryPinTask(shipment.data()),
+                ))
+              _GroupedCustomerDeliveryPinCard(
+                key: ValueKey('delivery_pin_${transferGroup.first.id}_group'),
+                shipments: transferGroup,
+                accountId: accountId,
+                profileId: profileId,
+              )
+            else
+              _GroupedCustodyTransferCard(
+                key: ValueKey(
+                  '${incoming ? 'in' : 'out'}_${transferGroup.first.id}_group',
+                ),
+                shipments: transferGroup,
+                accountId: accountId,
+                profileId: profileId,
+                incoming: incoming,
+                deliveryPartnerOnly: deliveryPartnerOnly,
+              ),
+        ],
+      );
+    },
   );
+}
+
+class _GroupedCustomerDeliveryPinCard extends StatefulWidget {
+  const _GroupedCustomerDeliveryPinCard({
+    super.key,
+    required this.shipments,
+    required this.accountId,
+    required this.profileId,
+  });
+
+  final List<QueryDocumentSnapshot<Map<String, dynamic>>> shipments;
+  final String accountId;
+  final String profileId;
+
+  @override
+  State<_GroupedCustomerDeliveryPinCard> createState() =>
+      _GroupedCustomerDeliveryPinCardState();
+}
+
+class _GroupedCustomerDeliveryPinCardState
+    extends State<_GroupedCustomerDeliveryPinCard> {
+  bool _saving = false;
+
+  Future<void> _confirmGroup() async {
+    var enteredPin = '';
+    var validPin = false;
+    final pin = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Confirm group delivery'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Enter the Customer’s last four phone digits once for all ${widget.shipments.length} garments on this invoice group.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                keyboardType: TextInputType.number,
+                maxLength: 4,
+                onChanged: (value) {
+                  enteredPin = value.trim();
+                  setDialogState(() {
+                    validPin = RegExp(r'^\d{4}$').hasMatch(enteredPin);
+                  });
+                },
+                decoration: const InputDecoration(
+                  labelText: 'Customer delivery PIN',
+                  counterText: '',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: validPin
+                  ? () => Navigator.pop(dialogContext, enteredPin)
+                  : null,
+              child: const Text('Confirm group handover'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (pin == null || !mounted) return;
+    setState(() => _saving = true);
+    var completed = 0;
+    String? firstError;
+    for (final shipment in widget.shipments) {
+      try {
+        await GarmentCareService.confirmCustomerDelivery(
+          shipmentId: shipment.id,
+          pin: pin,
+          accountId: widget.accountId,
+          profileId: widget.profileId,
+        );
+        completed++;
+      } on FirebaseFunctionsException catch (error) {
+        firstError ??=
+            error.message ?? 'A garment handover could not be confirmed.';
+      } catch (_) {
+        firstError ??=
+            'A garment handover could not be confirmed. Check the connection and retry.';
+      }
+    }
+    if (!mounted) return;
+    final message = completed == widget.shipments.length
+        ? 'One PIN confirmed delivery for all ${widget.shipments.length} garments in this group.'
+        : completed == 0
+        ? firstError ?? 'Could not confirm this group delivery.'
+        : '$completed of ${widget.shipments.length} garments were delivered. Retry the remaining garments with the same group PIN. ${firstError ?? ''}';
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+    setState(() => _saving = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final first = widget.shipments.first.data();
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Customer delivery · ${_shortOrderLabel(first['orderNumber'], first['orderId'])}',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${widget.shipments.length} garments · one paid invoice group · one PIN',
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _saving ? null : _confirmGroup,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.verified_user_outlined),
+                label: Text(
+                  _saving ? 'Confirming group…' : 'Confirm all with one PIN',
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _GroupedCustodyTransferCard extends StatelessWidget {
@@ -6106,20 +6242,17 @@ class _CustodyShipmentCardState extends State<_CustodyShipmentCard> {
           final stamp = DateTime.now().microsecondsSinceEpoch;
           final path =
               'garment_care_evidence/$orderId/${widget.shipmentId}/$garmentId/$uid/$stamp.jpg';
-          await FirebaseStorage.instance
-              .ref(path)
-              .putFile(
-                File(image.path),
-                SettableMetadata(
-                  contentType: 'image/jpeg',
-                  customMetadata: {
-                    'orderId': orderId,
-                    'shipmentId': widget.shipmentId,
-                    'garmentId': garmentId,
-                    'partnerUid': uid,
-                  },
-                ),
-              );
+          await FirebaseStorageHelpers.putImage(
+            ref: FirebaseStorage.instance.ref(path),
+            file: File(image.path),
+            contentType: 'image/jpeg',
+            customMetadata: {
+              'orderId': orderId,
+              'shipmentId': widget.shipmentId,
+              'garmentId': garmentId,
+              'partnerUid': uid,
+            },
+          );
           evidence[garmentId] = path;
         }
       }

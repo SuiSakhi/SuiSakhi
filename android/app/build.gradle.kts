@@ -15,6 +15,21 @@ dependencies {
     implementation("com.google.firebase:firebase-auth:24.2.0")
 }
 
+// Production Play releases require an external production upload key.
+val useProductionPlayUploadKey =
+    providers.environmentVariable("SUI_SAKHI_PROD_PLAY_UPLOAD").orNull == "true"
+fun requiredProductionSigningValue(name: String): String =
+    providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+        ?: error("Missing $name for production Play upload signing")
+val releaseTaskRequested = gradle.startParameter.taskNames.any {
+    it.substringAfterLast(":").contains("Release", ignoreCase = true)
+}
+if (releaseTaskRequested && !useProductionPlayUploadKey) {
+    throw GradleException(
+        "Production release builds require SUI_SAKHI_PROD_PLAY_UPLOAD=true and a production upload key."
+    )
+}
+
 android {
     namespace = "com.suisakhi.app"
     compileSdk = flutter.compileSdkVersion
@@ -40,11 +55,26 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (useProductionPlayUploadKey) {
+            create("productionPlayUpload") {
+                storeFile = file(requiredProductionSigningValue("SUI_SAKHI_PROD_UPLOAD_KEYSTORE"))
+                storePassword = requiredProductionSigningValue("SUI_SAKHI_PROD_UPLOAD_STORE_PASSWORD")
+                keyAlias = requiredProductionSigningValue("SUI_SAKHI_PROD_UPLOAD_KEY_ALIAS")
+                keyPassword = requiredProductionSigningValue("SUI_SAKHI_PROD_UPLOAD_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfig = signingConfigs.getByName(
+                if (useProductionPlayUploadKey) "productionPlayUpload" else "debug"
+            )
         }
     }
 }

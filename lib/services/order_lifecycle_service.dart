@@ -90,6 +90,61 @@ class OrderLifecycleService {
     'audioDurationSeconds': ?audioDurationSeconds,
   });
 
+  static Future<Map<String, dynamic>> saveTailorMeasurementPartnerInstruction({
+    required String orderId,
+    required String requestId,
+    required String accountId,
+    required String profileId,
+    required Uint8List audioBytes,
+    int? audioDurationSeconds,
+  }) => _call('saveTailorMeasurementPartnerInstruction', {
+    'orderId': orderId,
+    'requestId': requestId,
+    'accountId': accountId,
+    'profileId': profileId,
+    'audioBase64': base64Encode(audioBytes),
+    'audioDurationSeconds': ?audioDurationSeconds,
+  });
+
+  static Future<List<Map<String, dynamic>>>
+  getMeasurementPartnerTailorInstructions({
+    required String orderId,
+    required String accountId,
+    required String profileId,
+  }) async {
+    final result = await _call('getMeasurementPartnerTailorInstructions', {
+      'orderId': orderId,
+      'accountId': accountId,
+      'profileId': profileId,
+    });
+    final raw = result['instructions'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList(growable: false);
+  }
+
+  static Future<Uri> getMeasurementPartnerTailorInstructionAudioUrl({
+    required String orderId,
+    required String instructionId,
+    required String accountId,
+    required String profileId,
+  }) async {
+    final result =
+        await _call('getMeasurementPartnerTailorInstructionAudioUrl', {
+          'orderId': orderId,
+          'instructionId': instructionId,
+          'accountId': accountId,
+          'profileId': profileId,
+        });
+    final uri = Uri.tryParse(result['url']?.toString() ?? '');
+    if (uri == null || !uri.hasScheme) {
+      throw StateError('Could not open the authorized instruction recording.');
+    }
+    return uri;
+  }
+
   static Future<void> markTailoringOrderInstructionSeen({
     required String orderId,
     required String updateId,

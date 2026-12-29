@@ -1,4 +1,5 @@
 import '../../services/workspace_callable.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -16,6 +17,7 @@ import '../../core/app_state.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../profile/customer_help_support_screen.dart';
 import '../../widgets/orders/order_tracking_tag.dart';
+import '../../widgets/orders/bulk_quotation.dart';
 import '../../widgets/orders/customer_delivery_pin_dialog.dart';
 import '../../widgets/orders/garment_record_qr_dialog.dart';
 import '../../widgets/orders/pickup_photo_attachment_button.dart';
@@ -87,6 +89,24 @@ class _OrdersScreenState extends State<OrdersScreen> {
   _OrdersFilter _filter = _OrdersFilter.all;
   OrderModuleType? _moduleFilter;
   List<DressOrder> _orders = [];
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _bulkSubscription;
+  List<String> _bulkStages = [];
+  bool get _includeBulk =>
+      (_moduleFilter == null || _moduleFilter == OrderModuleType.bulkOrder) &&
+      (widget.initialOrderId == null || widget.initialOrderId!.trim().isEmpty);
+  int _bulkCount(String filter) => !_includeBulk
+      ? 0
+      : _bulkStages
+            .where(
+              (stage) => switch (filter) {
+                'all' => true,
+                'active' => stage == 'accepted' || stage == 'preparing',
+                'pending' => stage == 'requested' || stage == 'quote_sent',
+                'delivered' => stage == 'delivered' || stage == 'invoiced',
+                _ => false,
+              },
+            )
+            .length;
   List<_OrderDraftSummary> _draftOrders = [];
   List<_OrderDraftSummary> _archivedDraftOrders = [];
   bool _loading = true;
@@ -111,6 +131,29 @@ class _OrdersScreenState extends State<OrdersScreen> {
     }
     _loadOrders();
     _loadDraftOrders();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (_includeBulk && uid != null) {
+      _bulkSubscription = FirebaseFirestore.instance
+          .collection('support_tickets')
+          .where('customerUid', isEqualTo: uid)
+          .snapshots()
+          .listen((snapshot) {
+            if (!mounted) return;
+            setState(
+              () => _bulkStages = [
+                for (final doc in snapshot.docs)
+                  if (doc.data()['requestType'] == 'bulk_order')
+                    (doc.data()['bulkStage'] as String?) ?? 'requested',
+              ],
+            );
+          }, onError: (Object _) {});
+    }
+  }
+
+  @override
+  void dispose() {
+    _bulkSubscription?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadDraftOrders() async {
@@ -928,7 +971,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   if (_moduleFilter == null) _buildGarmentCareShortcut(),
                   Expanded(
                     child:
-                        _filtered.isEmpty &&
+                        !(_moduleFilter == null ||
+                                _moduleFilter == OrderModuleType.bulkOrder) &&
+                            _filtered.isEmpty &&
                             (_filter != _OrdersFilter.all ||
                                 !_showTailoringDrafts ||
                                 (_draftOrders.isEmpty &&
@@ -937,6 +982,17 @@ class _OrdersScreenState extends State<OrdersScreen> {
                         : ListView(
                             padding: const EdgeInsets.fromLTRB(16, 8, 16, 80),
                             children: [
+                              if (_includeBulk)
+                                BulkRequestsList(
+                                  filter: _filter.name,
+                                  empty:
+                                      _filtered.isEmpty &&
+                                          (!_showTailoringDrafts ||
+                                              (_draftOrders.isEmpty &&
+                                                  _archivedDraftOrders.isEmpty))
+                                      ? _buildEmptyState()
+                                      : null,
+                                ),
                               if (_filter == _OrdersFilter.all &&
                                   _showTailoringDrafts) ...[
                                 _buildDraftOrdersSection(),
@@ -1036,11 +1092,11 @@ class _OrdersScreenState extends State<OrdersScreen> {
 
   Widget _buildSummaryCards() {
     final orders = _ordersForModule;
-    final active = orders.where(_isActiveOrder).length;
+    final active = orders.where(_isActiveOrder).length + _bulkCount('active');
     final ready = orders
         .where((o) => o.status == OrderStatus.readyForPickup)
         .length;
-    final total = orders.length;
+    final total = orders.length + _bulkCount('all');
     final drafts = _showTailoringDrafts ? _draftOrders.length : 0;
 
     return Padding(
@@ -1074,13 +1130,22 @@ class _OrdersScreenState extends State<OrdersScreen> {
   Widget _buildFilterChips() {
     final orders = _ordersForModule;
     final filters = [
-      ('All', _OrdersFilter.all, orders.length),
-      ('Active', _OrdersFilter.active, orders.where(_isActiveOrder).length),
-      ('Pending', _OrdersFilter.pending, orders.where(_isPendingOrder).length),
+      ('All', _OrdersFilter.all, orders.length + _bulkCount('all')),
+      (
+        'Active',
+        _OrdersFilter.active,
+        orders.where(_isActiveOrder).length + _bulkCount('active'),
+      ),
+      (
+        'Pending',
+        _OrdersFilter.pending,
+        orders.where(_isPendingOrder).length + _bulkCount('pending'),
+      ),
       (
         'Delivered',
         _OrdersFilter.delivered,
-        orders.where((order) => order.status == OrderStatus.delivered).length,
+        orders.where((order) => order.status == OrderStatus.delivered).length +
+            _bulkCount('delivered'),
       ),
       (
         'On the way',

@@ -769,6 +769,31 @@ class PartnerService {
       );
     }
 
+    final suppliedDocuments = legalAcceptance['identityDocuments'];
+    if (suppliedDocuments is! Map) {
+      throw StateError(
+        'Attach Aadhaar front and back plus another address proof.',
+      );
+    }
+    final identityDocuments = Map<String, dynamic>.from(suppliedDocuments);
+    const expectedDocumentPaths = <String, String>{
+      'aadhaarFront': 'aadhaar_front',
+      'aadhaarBack': 'aadhaar_back',
+      'addressProof': 'address_proof',
+    };
+    if (identityDocuments.length != expectedDocumentPaths.length ||
+        expectedDocumentPaths.entries.any(
+          (entry) =>
+              identityDocuments[entry.key] !=
+              'partner_application_documents/${applicationId.trim()}/${user.uid}/${entry.value}',
+        )) {
+      throw StateError(
+        'Upload all three required identity documents before submitting.',
+      );
+    }
+    final acceptanceInput = Map<String, dynamic>.from(legalAcceptance)
+      ..remove('identityDocuments');
+
     final document = _applicationsCollection.doc(applicationId.trim());
 
     await _db.runTransaction((transaction) async {
@@ -794,7 +819,7 @@ class PartnerService {
       await _validateLegalAcceptance(
         transaction: transaction,
         application: application,
-        legalAcceptance: legalAcceptance,
+        legalAcceptance: acceptanceInput,
       );
 
       final verifiedPhone = user.phoneNumber?.trim();
@@ -806,13 +831,13 @@ class PartnerService {
         'partnerType': application.partnerType.name,
         'acceptedByUid': user.uid,
         'verifiedLoginPhone': verifiedPhone,
-        'partnerLegalName': legalAcceptance['partnerLegalName'],
-        'signatoryName': legalAcceptance['signatoryName'],
-        'signatoryCapacity': legalAcceptance['signatoryCapacity'],
-        'consentText': legalAcceptance['consentText'],
-        'acceptedDocumentIds': legalAcceptance['acceptedDocumentIds'],
-        'documents': legalAcceptance['documents'],
-        'joiningSecurityDeposit': legalAcceptance['joiningSecurityDeposit'],
+        'partnerLegalName': acceptanceInput['partnerLegalName'],
+        'signatoryName': acceptanceInput['signatoryName'],
+        'signatoryCapacity': acceptanceInput['signatoryCapacity'],
+        'consentText': acceptanceInput['consentText'],
+        'acceptedDocumentIds': acceptanceInput['acceptedDocumentIds'],
+        'documents': acceptanceInput['documents'],
+        'joiningSecurityDeposit': acceptanceInput['joiningSecurityDeposit'],
         'acceptedAt': FieldValue.serverTimestamp(),
       };
 
@@ -821,6 +846,7 @@ class PartnerService {
         'submittedAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
         'legalAcceptance': acceptanceRecord,
+        'identityDocuments': identityDocuments,
 
         // A corrected rejected application starts a fresh review.
         'reviewedAt': null,

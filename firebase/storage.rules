@@ -512,6 +512,40 @@ service firebase.storage {
       allow update, delete: if false;
     }
 
+    // Sensitive Partner identity evidence stays private in Storage. The
+    // applicant and configured Admin may read it; no download URL is saved in
+    // Firestore or exposed to other Partners/customers.
+    match /partner_application_documents/{applicationId}/{userId}/{fileName} {
+      function application() {
+        return firestore.get(
+          /databases/(default)/documents/partner_applications/$(applicationId)
+        ).data;
+      }
+      function validApplicantUpload() {
+        return signedIn()
+          && request.auth.uid == userId
+          && firestore.exists(
+            /databases/(default)/documents/partner_applications/$(applicationId)
+          )
+          && application().get('createdByUid', null) == userId
+          && application().get('status', null) in ['draft', 'changesRequested']
+          && fileName in ['aadhaar_front', 'aadhaar_back', 'address_proof'];
+      }
+      allow read: if signedIn()
+        && (request.auth.uid == userId || isConfiguredAdmin());
+      allow create, update: if validApplicantUpload()
+        && request.resource.size > 0
+        && request.resource.size <= 12 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow delete: if signedIn()
+        && request.auth.uid == userId
+        && firestore.exists(
+          /databases/(default)/documents/partner_applications/$(applicationId)
+        )
+        && application().get('createdByUid', null) == userId
+        && application().get('status', null) in ['draft', 'changesRequested'];
+    }
+
     // Pickup evidence is immutable once uploaded and names its uploader so
     // the trusted handover callable can verify the attachment before saving it.
     match /order_pickup_photos/{orderId}/{userId}/{fileName} {

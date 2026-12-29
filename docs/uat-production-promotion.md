@@ -101,33 +101,121 @@ so the complete Storage rules suite remains unverified in this run.
 Delivery Partner and Helpdesk signed-in device flows still require operational
 verification. A source checkpoint does not establish a production deployment.
 
-## Tailoring source promotion checkpoint
+## Bulk requests and Garment Care cart
 
-Source UAT commit: 481fccbf31b4b9b879387470829a9cf33ecb321e.
+The December 22 UAT report covered bulk consultation submission and opening
+Garment Care. Local emulator checks passed for a bulk ticket through the UAT
+gateway and for owner-only first-time cart reads and draft saves. The client now
+checks the default active Customer profile if the last selected profile is a
+Partner profile. Bulk errors provide a safer message for uncertain submission.
 
-The customer, Tailor and Admin tailoring flows were reported passed in UAT.
-The customer order tab labels were adjusted and tested on narrow and wide
-layouts. Both branches passed Flutter tests, Functions unit tests, photo
-unit tests and the demo Firestore tailoring/workspace regression suites.
-The latter cover shared Measurement/Delivery accounts, pickup prerequisites,
-duplicate handoffs, outbound acceptance, PIN access and completion, and
-Helpdesk authorization and request lifecycle.
+Live UAT verification remains pending. Refresh Google Cloud/Firebase CLI
+sign-in, inspect the UAT gateway logs and confirm the deployed Firestore rules
+match this source before retesting on a device. Keep production unchanged.
 
-The merge retains shared application and backend dependencies from UAT,
-including changes outside the manually tested tailoring flow. These other
-modules have not received a production sign-off. UAT-only callable exports,
-the UAT OTP project, migration scripts and UAT app configuration are excluded
-from the production deployment configuration.
+UAT build 13 was built locally with the registered UAT Android signing
+certificate. The deployed UAT Firestore rules match this source. No gateway
+requests were found at the reported screenshot time. Retest bulk submission and
+Garment Care on a device and capture the support code if either fails. The
+live cause remains unconfirmed until that retest.
 
-The Storage emulator stalled during startup and one photo-upload integration
-test was skipped. Signed-in Delivery Partner and Helpdesk device testing,
-Storage rules verification and production endpoint inventory remain open.
-The production photo callable uses the configured default bucket and runtime
-identity. Confirm scoped read permissions, App Check and callable invocation
-for the actual production project before deployment.
+## Bulk quotations and optional Garment Care prices
 
-The existing production configuration still references suisakhitest.
-The actual production project and signing identity remain unverified.
-This checkpoint is source only. No production services or store builds were
-deployed. The tailoring tag records the reviewed source snapshot and does
-not authorize a live release.
+Verify a customer can submit a bulk request, see its reference in My Orders,
+and reopen the same request after an uncertain submission. In Admin Support
+Tickets, prepare and share a quotation with dress, event, billing address,
+quantity, unit price, platform fee, GST type and rate, place of supply and SAC.
+Check the customer sees and accepts the latest revision. Admin then sets the
+estimated delivery date, marks delivery and issues the final invoice. Verify
+unrelated accounts cannot accept or edit the request. Confirm supplier details,
+invoice numbering, SAC, tax treatment and the taxable platform fee with the CA
+before production issuance.
+
+Publish a Garment Care rate card with Antiseptic / Antibacterial Wash blank.
+Verify other configured services remain available and the hygiene option is
+hidden. Configure its price and verify the optional wash is included in the
+estimate and partner quote. Check partial prices are rejected.
+
+## Special Orders and Garment Care routing
+
+In UAT, open My Orders and select Special Orders. Verify bulk and rental
+requests show their reference, status, quotation and any links shared by
+Admin in Support Tickets. Check payment and invoice links with a test customer.
+The links are supplied manually by Admin and must use HTTPS.
+
+For Garment Care, verify an approved online partner with the required
+capabilities receives the pickup in descending Admin priority order. The
+selected pickup window must fit the partner's working hours. A partner's
+online toggle can remain on outside opening hours for future pickups. Verify
+an offline partner is skipped and a new checkout with no eligible partner
+shows the support message. The scheduled UAT routing sweep runs every five
+minutes. Existing queued requests are retried when an eligible partner is
+available. Verify the partner receives and can accept the assignment before
+promoting any changes to production.
+
+After deploying the UAT care scheduler, run
+`tools/deploy/configure_uat_care_scheduler.sh` and verify its Cloud Run logs.
+The UAT scheduler uses the authenticated Cloud Run URL and matching OIDC
+audience. The Firebase deployment can reset the target. Keep the service
+private and retain the UAT service account's invoker permission.
+
+## Special Order Management
+
+Open Admin → Orders & Routing → Special Order Management. Search by reference,
+customer or event and filter by type or stage. Share a quotation, have the
+customer accept it, set the estimated delivery date, mark delivery and issue
+the final invoice. Use Request payment to send an HTTPS payment link or a
+message asking the customer to contact support. Payment collection remains
+external and the request does not mark an invoice paid.
+
+Verify the customer can see the quotation, invoice and payment request in My
+Orders → Special Orders. Check rental and bulk requests with separate customer
+and Admin accounts. Garment Care custody sections appear only while matching
+tasks exist; verify actionable cards and load errors remain visible.
+
+## Payment alerts and quotation photos
+
+Verify a pending Garment Care invoice appears on the customer homepage and in
+notifications, ahead of completed orders. It should disappear after payment.
+For a bulk request, share a quotation with only a note or a captured/uploaded
+photo, then open it as the customer. Check an unrelated account cannot read the
+photo. Configured Helpdesk staff can share quotations. Complete the billing
+fields when issuing the final invoice. Photos are private, limited to 4 MB,
+and support JPEG, PNG and WebP.
+
+The UAT gateway service account has `roles/storage.objectCreator` on the
+UAT bucket for photo uploads and existing object-viewer access for reads.
+The callable validates staff access and stores photos under the request ID.
+Before promotion, verify the production gateway identity and bucket permissions,
+review the production branch's separate tailoring checkpoint, and reconcile
+the shared changes without overwriting environment settings. Production release
+and branch updates require an explicit release instruction.
+
+
+## Production branch source promotion — 2026-12-29
+
+Source UAT commit: c6ed5c0fc1e68bfddc0f410702754d7febf9ed9e. The existing
+production branch was 15 UAT commits behind this source. The promotion merges
+shared application, Functions and security-rule changes while preserving the
+production package ID and keeping UAT-only endpoints and service accounts out
+of the production Functions entrypoint.
+
+Firebase CLI verification on 2026-12-29 confirmed project `suisakhi-prod`,
+project number `563529524313`, and the registered Android app
+`1:563529524313:android:d91c751b46d3ba3c373d48` for package
+`com.suisakhi.app`. Android Firebase config now uses that project and app.
+The production Firebase project currently lists only the Android app; iOS and
+web production Firebase apps/configuration remain unverified.
+
+This is a source-branch update only. No Firebase Functions, Firestore or Storage
+resources were deployed, and no Play bundle was built or uploaded. The latest
+UAT Admin and Tailor-to-Measurement-Partner voice flows still need device
+verification, as do brand product creation and the production backend endpoint
+inventory. The `ANTHROPIC_API_KEY` was configured for UAT; verify/configure the
+production secret before deploying functions that use it.
+
+Production Play release builds now require `SUI_SAKHI_PROD_PLAY_UPLOAD=true`
+and the production upload-key environment values. No production upload key was
+provided or found in this worktree, so an Android App Bundle cannot yet be
+built for Play upload. Verify Play Integrity/App Check against the Play signing
+certificate after the first internal upload.

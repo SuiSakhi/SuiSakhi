@@ -2,13 +2,17 @@ import '../../services/workspace_callable.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:go_router/go_router.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../core/garment_measurement_catalog.dart';
+import '../../core/handwritten_measurement_parser.dart';
+import '../../core/order_measurement_templates.dart';
 import '../../core/partner_task_visibility.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../services/order_pickup_photo_service.dart';
@@ -18,6 +22,8 @@ import '../../widgets/orders/optional_pickup_photo_dialog.dart';
 import '../../widgets/orders/order_stage_progress.dart';
 import '../../widgets/partner/partner_availability_card.dart';
 import '../../widgets/partner/partner_workflow_stage_summary.dart';
+import '../../widgets/partner/measurement_partner_tailor_instructions.dart';
+import 'order_measurement_template_preview_dialog.dart';
 
 bool _measurementAppointmentIsUpcoming(Map<String, dynamic> order) {
   final appointment = DateTime.tryParse(
@@ -905,6 +911,39 @@ class _MeasurementAssignmentCardState
     return GarmentMeasurementCatalog.keys;
   }
 
+  OrderMeasurementTemplateContext get _measurementTemplateContext =>
+      OrderMeasurementTemplateContext(
+        orderId: orderId,
+        orderTrackingId: _text('orderTrackingId', orderId),
+        dressType: _text('dressType', 'Garment'),
+        designTitle: _text('designTemplateTitle', _text('designTitle')),
+        designSource: _text('designSource', _text('catalogueCommercialType')),
+        wearerId: _text('personId'),
+        wearerName: _text('personName', _text('clientName')),
+        measurementPartnerProfileId: profileId,
+      );
+
+  Future<void> _previewMeasurementTemplate(BuildContext context) async {
+    if (!orderMeasurementTemplatePreviewEnabled) return;
+    try {
+      final catalog = await OrderMeasurementTemplateCatalog.load();
+      final template = catalog.resolve(_measurementTemplateContext);
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) =>
+            OrderMeasurementTemplatePreviewDialog(template: template),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open the measurement preview.'),
+        ),
+      );
+    }
+  }
+
   Future<void> _acceptAssignment(BuildContext context) async {
     try {
       await OrderLifecycleService.acceptMeasurementPartnerAssignment(
@@ -1085,8 +1124,11 @@ class _MeasurementAssignmentCardState
       context: context,
       builder: (_) => _MeasurementSubmissionDialog(
         orderId: orderId,
+        accountId: accountId,
+        profileId: profileId,
         criteria: _measurementCriteria,
         dressType: _text('dressType', 'Garment'),
+        templateContext: _measurementTemplateContext,
       ),
     );
     if (draft == null || !context.mounted) return;
@@ -1306,6 +1348,15 @@ class _MeasurementAssignmentCardState
               Text('Tailor’s guidance', style: AppTextStyles.labelMedium),
               Text(_text('measurementNotes'), style: AppTextStyles.bodySmall),
             ],
+            if (_text('measurementPartnerAccountId') == accountId &&
+                _text('measurementPartnerProfileId') == profileId) ...[
+              const SizedBox(height: 4),
+              MeasurementPartnerTailorInstructions(
+                orderId: orderId,
+                accountId: accountId,
+                profileId: profileId,
+              ),
+            ],
             if (_hasMeasurementTask && appointment != null) ...[
               const SizedBox(height: 8),
               Text(
@@ -1388,6 +1439,17 @@ class _MeasurementAssignmentCardState
                     ),
                   ),
                 ),
+                if (orderMeasurementTemplatePreviewEnabled) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _previewMeasurementTemplate(context),
+                      icon: const Icon(Icons.picture_as_pdf_outlined),
+                      label: const Text('Preview / print measurement sheet'),
+                    ),
+                  ),
+                ],
               ],
               if (appointment != null &&
                   _text('measurementSubmissionStatus') != 'completed' &&
@@ -1618,13 +1680,19 @@ class _MeasurementSubmissionDraft {
 class _MeasurementSubmissionDialog extends StatefulWidget {
   const _MeasurementSubmissionDialog({
     required this.orderId,
+    required this.accountId,
+    required this.profileId,
     required this.criteria,
     required this.dressType,
+    required this.templateContext,
   });
 
   final String orderId;
+  final String accountId;
+  final String profileId;
   final List<String> criteria;
   final String dressType;
+  final OrderMeasurementTemplateContext templateContext;
 
   @override
   State<_MeasurementSubmissionDialog> createState() =>
@@ -1637,8 +1705,10 @@ class _MeasurementSubmissionDialogState
   late final TextEditingController _noteController;
   String _measurementUnit = 'in';
   XFile? _notePhoto;
+  String? _notePhotoPath;
   bool _busy = false;
   String? _photoError;
+  String? _photoStatus;
 
   Set<int> get _recommended =>
       GarmentMeasurementCatalog.recommendedNumbers(widget.dressType);
@@ -1682,6 +1752,7 @@ class _MeasurementSubmissionDialogState
     setState(() {
       _busy = true;
       _photoError = null;
+      _photoStatus = null;
     });
     try {
       final photo = await ImagePicker().pickImage(
@@ -1689,7 +1760,13 @@ class _MeasurementSubmissionDialogState
         imageQuality: 82,
         maxWidth: 1600,
       );
-      if (mounted && photo != null) setState(() => _notePhoto = photo);
+      if (mounted && photo != null) {
+        setState(() {
+          _notePhoto = photo;
+          _notePhotoPath = null;
+          _photoStatus = null;
+        });
+      }
     } catch (_) {
       if (mounted) {
         setState(
@@ -1698,6 +1775,75 @@ class _MeasurementSubmissionDialogState
       }
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _recognizeHandwrittenMeasurements() async {
+    final photo = _notePhoto;
+    if (_busy || photo == null) return;
+    if (kIsWeb) {
+      setState(
+        () => _photoError =
+            'On-device note reading is available in the Android and iOS app.',
+      );
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _photoError = null;
+      _photoStatus = null;
+    });
+    final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
+    try {
+      final recognized = await recognizer.processImage(
+        InputImage.fromFilePath(photo.path),
+      );
+      final suggestions = HandwrittenMeasurementParser.parse(recognized.text);
+      var filled = 0;
+      for (final criterion in widget.criteria) {
+        final number = GarmentMeasurementCatalog.forKey(criterion)?.number;
+        final value = number == null ? null : suggestions[number];
+        if (value != null && _controllers[criterion]!.text.trim().isEmpty) {
+          _controllers[criterion]!.text = value.toString();
+          filled++;
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _measurementUnit = 'in';
+          _photoStatus = filled == 0
+              ? 'No measurement values were recognized. Enter them manually and keep the photo attached.'
+              : 'Added $filled measurement suggestions in inches. Check every value against the photo before sending.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _photoError =
+              'Could not read this note on the device. Enter measurements manually; the photo will still be shared with the Tailor.',
+        );
+      }
+    } finally {
+      await recognizer.close();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _openMeasurementSheet() async {
+    try {
+      final catalog = await OrderMeasurementTemplateCatalog.load();
+      final template = catalog.resolve(widget.templateContext);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (_) =>
+            OrderMeasurementTemplatePreviewDialog(template: template),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open the measurement sheet.')),
+      );
     }
   }
 
@@ -1710,12 +1856,25 @@ class _MeasurementSubmissionDialogState
     });
     try {
       if (_notePhoto != null) {
-        photoPath = await OrderPickupPhotoService.upload(
-          orderId: widget.orderId,
-          file: _notePhoto!,
-          measurementNote: true,
-        );
+        photoPath =
+            _notePhotoPath ??
+            await OrderPickupPhotoService.upload(
+              orderId: widget.orderId,
+              file: _notePhoto!,
+              measurementNote: true,
+            );
       }
+    } on FirebaseException catch (error) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _photoError =
+              error.code == 'unauthorized' || error.code == 'permission-denied'
+              ? 'Photo upload was blocked by Storage access rules (${error.code}).'
+              : 'Photo upload failed (${error.code}). Check your connection and retry.';
+        });
+      }
+      return;
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -1759,20 +1918,23 @@ class _MeasurementSubmissionDialogState
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Universal Women’s Measurement Chart · ${widget.dressType}\nEnter only measurements collected for this garment. Every field is optional; you can submit with all measurements blank and add a note if useful. Centimeters are preferred. Keep the tape horizontal for circumferences and vertical for lengths; the Tailor confirms the final fit.',
+                'Universal Women’s Measurement Chart · ${widget.dressType}\nEnter measurements in inches. Every field is optional; you can submit with measurements and a note. Keep the tape horizontal for circumferences and vertical for lengths; the Tailor confirms the final fit.',
                 style: AppTextStyles.bodySmall,
               ),
+              if (orderMeasurementTemplatePreviewEnabled) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _openMeasurementSheet,
+                  icon: const Icon(Icons.download_for_offline_outlined),
+                  label: const Text('Download or print the one-page sheet'),
+                ),
+                Text(
+                  'Write one clear value on each numbered row, in inches. Keep the page flat when taking a photo.',
+                  style: AppTextStyles.bodySmall,
+                ),
+              ],
               const SizedBox(height: 12),
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'in', label: Text('Inches')),
-                  ButtonSegment(value: 'cm', label: Text('Centimeters')),
-                ],
-                selected: {_measurementUnit},
-                onSelectionChanged: (selection) {
-                  setState(() => _measurementUnit = selection.first);
-                },
-              ),
+              const Text('Measurement unit · inches'),
               const SizedBox(height: 12),
               Text(
                 'Measurements 1–22 · all optional. Suggested fields for ${widget.dressType} are marked.',
@@ -1797,16 +1959,33 @@ class _MeasurementSubmissionDialogState
                         : () => _pickNotePhoto(ImageSource.gallery),
                     child: const Text('Choose from gallery'),
                   ),
-                  if (_notePhoto != null)
+                  if (_notePhoto != null) ...[
+                    TextButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : _recognizeHandwrittenMeasurements,
+                      icon: const Icon(Icons.document_scanner_outlined),
+                      label: const Text('Read note on this device'),
+                    ),
                     TextButton(
                       onPressed: _busy
                           ? null
-                          : () => setState(() => _notePhoto = null),
+                          : () => setState(() {
+                              _notePhoto = null;
+                              _notePhotoPath = null;
+                              _photoStatus = null;
+                            }),
                       child: const Text('Remove photo'),
                     ),
+                  ],
                 ],
               ),
               if (_notePhoto != null) const Text('Note photo attached'),
+              if (_photoStatus != null)
+                Text(
+                  _photoStatus!,
+                  style: const TextStyle(color: Color(0xFF2E7D32)),
+                ),
               if (_photoError != null)
                 Text(
                   _photoError!,

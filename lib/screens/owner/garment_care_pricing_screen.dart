@@ -310,9 +310,18 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
     final rates = <String, dynamic>{};
     final itemTypeRates = <String, dynamic>{};
     for (final id in _serviceIds) {
+      if (_customerPrices[id]!.text.trim().isEmpty &&
+          _partnerRates[id]!.text.trim().isEmpty) {
+        continue;
+      }
       final customer = double.tryParse(_customerPrices[id]!.text.trim());
       final partner = double.tryParse(_partnerRates[id]!.text.trim());
-      if (customer == null || partner == null || customer < 0 || partner < 0) {
+      if (customer == null ||
+          partner == null ||
+          !customer.isFinite ||
+          !partner.isFinite ||
+          customer < 0 ||
+          partner < 0) {
         _revealRate(id, customer: partner != null && partner >= 0);
         _message(
           'Enter valid partner and customer prices for ${GarmentCareServiceCatalog.labelFor(id)}.',
@@ -345,7 +354,12 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
         if (customerText.isEmpty && partnerText.isEmpty) continue;
         final itemCustomer = double.tryParse(customerText);
         final itemPartner = double.tryParse(partnerText);
-        if (itemCustomer == null || itemPartner == null) {
+        if (itemCustomer == null ||
+            itemPartner == null ||
+            !itemCustomer.isFinite ||
+            !itemPartner.isFinite ||
+            itemCustomer < 0 ||
+            itemPartner < 0) {
           _revealRate(id, rateKey: key, customer: itemPartner != null);
           _message(
             'Complete both prices for ${itemType.value}, or leave both blank.',
@@ -367,6 +381,10 @@ class _GarmentCarePricingScreenState extends State<GarmentCarePricingScreen> {
         };
       }
       if (overrides.isNotEmpty) itemTypeRates[id] = overrides;
+    }
+    if (rates.isEmpty) {
+      _message('Configure at least one service price before publishing.');
+      return;
     }
     setState(() => _saving = true);
     try {

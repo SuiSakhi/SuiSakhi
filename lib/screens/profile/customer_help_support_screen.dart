@@ -2537,25 +2537,36 @@ class _SupportContactCard extends StatelessWidget {
             runSpacing: 4,
             children: [
               TextButton.icon(
-                onPressed: () => CustomerHelpSupportScreen._emailSupport(
-                  context,
-                ),
+                onPressed: () =>
+                    CustomerHelpSupportScreen._emailSupport(context),
                 icon: const Icon(Icons.email_outlined),
                 label: const Text('connect@suisakhi.com'),
               ),
-              TextButton.icon(
-                onPressed: () => _open(
-                  context,
-                  Uri.parse('https://wa.me/917385872697'),
-                ),
-                icon: const Icon(Icons.chat_outlined),
-                label: const Text('WhatsApp · 7385872697'),
+              StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+                stream: FirebaseFirestore.instance
+                    .collection('config')
+                    .doc('public_contact')
+                    .snapshots(),
+                builder: (context, snapshot) {
+                  final configured =
+                      snapshot.data
+                          ?.data()?['helpdeskPhone']
+                          ?.toString()
+                          .trim() ??
+                      '';
+                  final phone = configured.isEmpty ? '7385872697' : configured;
+                  final digits = phone.replaceAll(RegExp(r'\D'), '');
+                  return TextButton.icon(
+                    onPressed: () =>
+                        _open(context, Uri.parse('https://wa.me/$digits')),
+                    icon: const Icon(Icons.chat_outlined),
+                    label: Text('WhatsApp · $phone'),
+                  );
+                },
               ),
               TextButton.icon(
-                onPressed: () => _open(
-                  context,
-                  Uri.parse('https://www.suisakhi.com'),
-                ),
+                onPressed: () =>
+                    _open(context, Uri.parse('https://www.suisakhi.com')),
                 icon: const Icon(Icons.language_outlined),
                 label: const Text('www.suisakhi.com'),
               ),

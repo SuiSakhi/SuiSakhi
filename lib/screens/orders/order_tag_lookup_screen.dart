@@ -1,11 +1,8 @@
 import '../../services/workspace_callable.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
-import '../../core/app_state.dart';
 
 class OrderTagLookupScreen extends StatefulWidget {
   const OrderTagLookupScreen({required this.trackingId, super.key});
@@ -20,47 +17,29 @@ class _OrderTagLookupScreenState extends State<OrderTagLookupScreen> {
   String? _lookupUid;
   Future<_OrderTagData?>? _lookupFuture;
 
-  Future<_OrderTagData?> _lookup(String uid, User user) async {
-    final matches = await FirebaseFirestore.instance
-        .collection('orders')
-        .where('orderTrackingId', isEqualTo: widget.trackingId)
-        .limit(1)
-        .get();
-    if (matches.docs.isEmpty) {
+  Future<_OrderTagData?> _lookup() async {
+    final operations = <({String name, bool isGarmentCare})>[
+      (name: 'lookupTailoringOrderTag', isGarmentCare: false),
+      (name: 'lookupGarmentCareOrderTag', isGarmentCare: true),
+    ];
+    for (final operation in operations) {
       try {
-        final result = await WorkspaceCallable.call('lookupGarmentCareOrderTag', {'orderNumber': widget.trackingId});
+        final result = await WorkspaceCallable.call(operation.name, {
+          'orderNumber': widget.trackingId,
+        });
         final fields = Map<String, dynamic>.from(result.data as Map);
         return _OrderTagData(
           documentId: (fields['orderId'] ?? '').toString(),
           fields: fields,
-          isGarmentCare: true,
+          isGarmentCare: operation.isGarmentCare,
         );
       } on FirebaseFunctionsException catch (error) {
-        if (error.code == 'not-found' || error.code == 'permission-denied') {
-          return null;
-        }
+        if (error.code == 'not-found') continue;
+        if (error.code == 'permission-denied') return null;
         rethrow;
       }
     }
-
-    final doc = matches.docs.first;
-    final data = doc.data();
-    var authorized = data['customerId'] == uid;
-    final phone = user.phoneNumber?.trim() ?? '';
-    if (!authorized && phone.isNotEmpty) {
-      final accountId = await AppState.instance.fetchAccountIdForMobile(phone);
-      authorized =
-          accountId != null &&
-          accountId.isNotEmpty &&
-          <Object?>[
-            data['assignedTailorAccountId'],
-            data['measurementPartnerAccountId'],
-            data['inboundPickupPartnerAccountId'],
-            data['outboundHandoverPartnerAccountId'],
-          ].contains(accountId);
-    }
-    if (!authorized) return null;
-    return _OrderTagData(documentId: doc.id, fields: data);
+    return null;
   }
 
   @override
@@ -83,7 +62,7 @@ class _OrderTagLookupScreenState extends State<OrderTagLookupScreen> {
           }
           if (_lookupUid != user.uid) {
             _lookupUid = user.uid;
-            _lookupFuture = _lookup(user.uid, user);
+            _lookupFuture = _lookup();
           }
           return FutureBuilder<_OrderTagData?>(
             future: _lookupFuture,

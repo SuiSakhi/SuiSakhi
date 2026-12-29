@@ -259,15 +259,16 @@ class _BulkOrderHomeCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 10),
-                      CircleAvatar(
-                        radius: 18,
-                        backgroundColor: data.accent,
-                        child: const Icon(
-                          Icons.arrow_forward_rounded,
-                          color: Colors.white,
-                          size: 20,
+                      if (data.id != 'bulk_orders')
+                        CircleAvatar(
+                          radius: 18,
+                          backgroundColor: data.accent,
+                          child: const Icon(
+                            Icons.arrow_forward_rounded,
+                            color: Colors.white,
+                            size: 20,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),

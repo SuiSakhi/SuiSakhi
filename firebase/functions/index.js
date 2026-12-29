@@ -612,6 +612,9 @@ exports.saveTailoringOrderInstruction = orderAssignment.saveTailoringOrderInstru
 exports.acknowledgeTailoringOrderInstruction = orderAssignment.acknowledgeTailoringOrderInstruction;
 exports.getTailoringOrderInstructionMediaUrl = orderAssignment.getTailoringOrderInstructionMediaUrl;
 exports.getTailoringInstructionAudioUrl = orderAssignment.getTailoringInstructionAudioUrl;
+exports.saveTailorMeasurementPartnerInstruction = orderAssignment.saveTailorMeasurementPartnerInstruction;
+exports.getMeasurementPartnerTailorInstructions = orderAssignment.getMeasurementPartnerTailorInstructions;
+exports.getMeasurementPartnerTailorInstructionAudioUrl = orderAssignment.getMeasurementPartnerTailorInstructionAudioUrl;
 exports.saveTailorFabricRequirementReview = orderAssignment.saveTailorFabricRequirementReview;
 exports.confirmCustomerFabricShortfall = orderAssignment.confirmCustomerFabricShortfall;
 exports.confirmTailorProductionTask = orderAssignment.confirmTailorProductionTask;
@@ -647,4 +650,14 @@ exports.getTailorOutboundHandoverCandidates = orderAssignment.getTailorOutboundH
 exports.assignTailorOutboundHandoverPartner = orderAssignment.assignTailorOutboundHandoverPartner;
 exports.updateTailorRoutingPriority = orderAssignment.updateTailorRoutingPriority;
 exports.sendAdminTailorOrderOffer = orderAssignment.sendAdminTailorOrderOffer;
+exports.lookupTailoringOrderTag = orderAssignment.lookupTailoringOrderTag;
 exports.sweepOrderAssignmentDeadlines = orderAssignment.sweepOrderAssignmentDeadlines;
+
+// Shared bulk and special-order callables promoted from UAT.
+const bulkOrders = require("./bulk_orders");
+exports.createBulkOrderRequest = bulkOrders.createBulkOrderRequest;
+exports.manageBulkQuotation = bulkOrders.manageBulkQuotation;
+exports.respondToBulkQuotation = bulkOrders.respondToBulkQuotation;
+exports.updateSpecialOrderLinks = bulkOrders.updateSpecialOrderLinks;
+exports.uploadSpecialQuotationPhoto = bulkOrders.uploadSpecialQuotationPhoto;
+exports.getSpecialQuotationPhoto = bulkOrders.getSpecialQuotationPhoto;

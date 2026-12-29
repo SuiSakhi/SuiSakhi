@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+import '../core/garment_care_customer_profile.dart';
 import '../core/order_sorting.dart';
 import '../models/address_details.dart';
 import '../models/garment_care_domain.dart';
@@ -29,25 +30,25 @@ class GarmentCareService {
     final user = await _db.collection('users').doc(uid).get();
     final userData = user.data() ?? const <String, dynamic>{};
     final accountId = (userData['accountId'] ?? '').toString().trim();
-    final profileId =
-        (userData['activeProfileId'] ?? userData['defaultProfileId'] ?? '')
-            .toString()
-            .trim();
-    if (accountId.isEmpty || profileId.isEmpty) {
-      throw StateError('Your active Customer profile could not be found.');
+    if (accountId.isEmpty) {
+      throw StateError('Your Customer account could not be found.');
     }
-    final profile = await _db
-        .collection('accounts')
-        .doc(accountId)
-        .collection('profiles')
-        .doc(profileId)
-        .get();
-    if (!profile.exists ||
-        profile.data()?['role'] != 'customer' ||
-        profile.data()?['status'] != 'active') {
-      throw StateError('Switch to an active Customer profile to continue.');
+    // A synthetic Customer entry can leave the last selected Partner profile
+    // in users.activeProfileId. Only accept an active Customer profile.
+    for (final profileId in garmentCareCustomerProfileCandidates(userData)) {
+      final profile = await _db
+          .collection('accounts')
+          .doc(accountId)
+          .collection('profiles')
+          .doc(profileId)
+          .get();
+      if (profile.exists &&
+          profile.data()?['role'] == 'customer' &&
+          profile.data()?['status'] == 'active') {
+        return (accountId: accountId, profileId: profileId);
+      }
     }
-    return (accountId: accountId, profileId: profileId);
+    throw StateError('Switch to an active Customer profile to continue.');
   }
 
   static Future<List<Map<String, dynamic>>> customerAddresses() async {

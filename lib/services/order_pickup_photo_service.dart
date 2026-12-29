@@ -42,19 +42,20 @@ class OrderPickupPhotoService {
       if (data.isEmpty) throw StateError('The selected photo is empty.');
       bytes = Uint8List.fromList(data);
     }
-    final metadata = SettableMetadata(
+    await FirebaseStorageHelpers.putImage(
+      ref: storageRef,
+      file: ioFile,
+      bytes: bytes,
       contentType: FirebaseStorageHelpers.imageContentType(
         mimeType: file.mimeType,
         path: file.path,
       ),
+      customMetadata: {'ownerUid': user.uid},
+      // The caller persists the private Storage path and the trusted order
+      // operation verifies the object with Admin SDK. A partner does not need
+      // read/download permission to finish the upload handoff.
+      verifyObjectVisibility: false,
     );
-    final task = ioFile != null
-        ? storageRef.putFile(ioFile, metadata)
-        : storageRef.putData(bytes!, metadata);
-    final snapshot = await task;
-    if (snapshot.state != TaskState.success || snapshot.bytesTransferred <= 0) {
-      throw StateError('Could not upload the photo.');
-    }
     return storageRef.fullPath;
   }
 

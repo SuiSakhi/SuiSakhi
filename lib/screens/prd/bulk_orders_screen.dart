@@ -1,9 +1,11 @@
-import 'package:flutter/material.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/app_state.dart';
-import '../../services/customer_support_service.dart';
+import '../../services/workspace_callable.dart';
 import '../../widgets/common/service_request_address_picker.dart';
 
 const _bulkPink = Color(0xFFD20A68);
@@ -30,6 +32,10 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
   Map<String, dynamic>? _address;
   int _outfits = 25;
   bool _submitting = false;
+  String _requestId = FirebaseFirestore.instance
+      .collection('support_tickets')
+      .doc()
+      .id;
 
   static const _eventTypes = [
     'Wedding',
@@ -82,26 +88,10 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
       final addressText = _addressText(savedAddress);
       final date = _dateLabel(_eventDate);
       final notes = _notes.text.trim();
-      final message = [
-        'Offline quotation request — Bulk Orders',
-        'Package: $_package',
-        'Event type: $_eventType',
-        'Event details: ${_eventDetails.text.trim()}',
-        'Approx. outfits: $_outfits',
-        'For: $_who',
-        'Event date: $date',
-        'Venue / city: ${_location.text.trim()}',
-        'Consultation preference: $_consultation',
-        'Customer address: $addressText',
-        if (notes.isNotEmpty) 'Additional notes: $notes',
-        'Helpdesk to coordinate partner options and an offline quotation. No payment is due in the app.',
-      ].join('\n');
-      final ticketId = await CustomerSupportService.createServiceRequest(
-        requestType: 'bulk_order',
-        customerName: AppState.instance.profile?.name ?? '',
-        subject: 'Bulk order request · $_eventType',
-        message: message,
-        details: {
+      final result = await WorkspaceCallable.call('createBulkOrderRequest', {
+        'requestId': _requestId,
+        'customerName': AppState.instance.profile?.name ?? '',
+        'details': {
           'packageType': _package,
           'eventType': _eventType,
           'eventDetails': _eventDetails.text.trim(),
@@ -114,8 +104,16 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
           'address': addressText,
           'notes': notes,
         },
-      );
+      });
+      final ticketId = (result.data as Map?)?['ticketId']?.toString();
+      if (ticketId == null || ticketId.isEmpty) {
+        throw StateError('Missing request reference.');
+      }
       if (!mounted) return;
+      _requestId = FirebaseFirestore.instance
+          .collection('support_tickets')
+          .doc()
+          .id;
       setState(() => _submitting = false);
       await _showSubmitted(ticketId);
     } catch (error) {
@@ -124,18 +122,35 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
       _message(
         error is FirebaseAuthException
             ? 'Sign in to send this request.'
-            : 'The request could not be sent. Please try again.',
+            : error is FirebaseFunctionsException
+            ? _bulkRequestError(error)
+            : 'The request could not be sent. Please check My requests before trying again.',
       );
     }
+  }
+
+  String _bulkRequestError(FirebaseFunctionsException error) {
+    final message = switch (error.code) {
+      'unauthenticated' =>
+        'Your sign-in could not be verified. Please sign in again.',
+      'invalid-argument' => 'Please check the event details and try again.',
+      'permission-denied' =>
+        'This request could not be authorized. Please contact support.',
+      'resource-exhausted' =>
+        'Too many requests. Please wait before trying again.',
+      _ =>
+        'The request could not be confirmed. Check My requests before trying again.',
+    };
+    return '$message (Support code: ${error.code})';
   }
 
   Future<void> _showSubmitted(String ticketId) => showDialog<void>(
     context: context,
     builder: (dialogContext) => AlertDialog(
       icon: const Icon(Icons.mark_email_read_outlined, color: _bulkPink),
-      title: const Text('Request sent to Helpdesk'),
+      title: const Text('Bulk request sent'),
       content: SelectableText(
-        'Reference: $ticketId\n\nThe Helpdesk will coordinate with partners and share an offline quotation. No payment has been taken.',
+        'Reference: $ticketId\n\nView your request and quotation in My Orders. No payment has been taken.',
       ),
       actions: [
         TextButton(
@@ -145,9 +160,9 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
         FilledButton(
           onPressed: () {
             Navigator.pop(dialogContext);
-            context.push('/customer-help-support');
+            context.push('/special-orders');
           },
-          child: const Text('My requests'),
+          child: const Text('My Orders'),
         ),
       ],
     ),
@@ -445,13 +460,14 @@ class _BulkOrdersScreenState extends State<BulkOrdersScreen> {
         children: [
           Image.asset('assets/images/bulk_request_hero.png', fit: BoxFit.fill),
           Positioned(
-            left: -8,
+            left: 0,
             top: 0,
-            child: IconButton(
-              tooltip: 'Back',
-              onPressed: () => context.pop(),
-              color: _bulkPink,
-              icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 21),
+            width: 72,
+            height: 72,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => context.pop(),
+              child: const SizedBox.expand(),
             ),
           ),
         ],

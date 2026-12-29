@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import 'helpdesk_order_explorer_screen.dart';
+import '../../widgets/orders/bulk_quotation.dart';
+import '../../widgets/orders/special_order_links.dart';
 
 class OwnerSupportInboxScreen extends StatefulWidget {
   const OwnerSupportInboxScreen({super.key});
@@ -87,7 +89,10 @@ class _OwnerSupportInboxScreenState extends State<OwnerSupportInboxScreen> {
     _ordersRequestActive = true;
     if (!_ordersLoaded && mounted) setState(() => _ordersLoading = true);
     try {
-      final response = await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{'limit': 500});
+      final response = await WorkspaceCallable.call(
+        'listHelpdeskOrders',
+        <String, dynamic>{'limit': 500},
+      );
       final payload = Map<String, dynamic>.from(response.data as Map);
       final orders = (payload['orders'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -147,6 +152,11 @@ class _OwnerSupportInboxScreenState extends State<OwnerSupportInboxScreen> {
         icon: const Icon(Icons.arrow_back_rounded),
       ),
       actions: [
+        IconButton(
+          tooltip: 'Special Order Management',
+          onPressed: () => context.push('/owner/special-orders'),
+          icon: const Icon(Icons.event_note_outlined),
+        ),
         IconButton(
           tooltip: 'Track all customer orders',
           onPressed: () => context.push('/support/orders'),
@@ -730,12 +740,12 @@ class _EditSupportTicketSheetState extends State<_EditSupportTicketSheet> {
       // Refresh the existing Firebase session; this does not request a phone OTP.
       await user.getIdToken(true);
       await WorkspaceCallable.call('listHelpdeskOrders', <String, dynamic>{
-            'action': 'updateHelpdeskTicket',
-            'ticketId': widget.ticketId,
-            'status': _status,
-            'assignedTeam': _assignedTeam,
-            'response': _responseController.text.trim(),
-          });
+        'action': 'updateHelpdeskTicket',
+        'ticketId': widget.ticketId,
+        'status': _status,
+        'assignedTeam': _assignedTeam,
+        'response': _responseController.text.trim(),
+      });
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
       if (!mounted) return;
@@ -823,6 +833,24 @@ class _EditSupportTicketSheetState extends State<_EditSupportTicketSheet> {
                     ],
                     const SizedBox(height: 14),
                     SelectableText(widget.data['message']?.toString() ?? ''),
+                    if (const {
+                      'bulk_order',
+                      'special_order',
+                      'dress_rental',
+                    }.contains(widget.data['requestType']))
+                      BulkQuotationCard(
+                        ticketId: widget.ticketId,
+                        data: widget.data,
+                        admin: true,
+                      ),
+                    if (const {
+                      'bulk_order',
+                      'dress_rental',
+                    }.contains(widget.data['requestType']))
+                      SpecialOrderLinksEditor(
+                        ticketId: widget.ticketId,
+                        data: widget.data,
+                      ),
                     if (_customerComments.isNotEmpty) ...[
                       const SizedBox(height: 16),
                       const Text(

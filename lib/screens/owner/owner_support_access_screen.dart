@@ -101,6 +101,64 @@ class OwnerSupportAccessScreen extends StatelessWidget {
     }
   }
 
+  Future<void> _updatePublicHelpdeskPhone(
+    BuildContext context,
+    String currentPhone,
+  ) async {
+    var enteredPhone = currentPhone;
+    final rawPhone = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Public Helpdesk number'),
+        content: TextFormField(
+          keyboardType: TextInputType.phone,
+          initialValue: enteredPhone,
+          onChanged: (value) => enteredPhone = value,
+          decoration: const InputDecoration(
+            labelText: 'WhatsApp phone number',
+            helperText: 'Customers will see this number in Helpdesk.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, enteredPhone),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (rawPhone == null || !context.mounted) return;
+    final phone = AppState.normalizePhoneE164(rawPhone);
+    if (phone == null || phone.replaceAll(RegExp(r'\D'), '').length < 10) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Enter a valid mobile number.')),
+      );
+      return;
+    }
+    try {
+      await FirebaseFirestore.instance
+          .collection('config')
+          .doc('public_contact')
+          .set({
+            'helpdeskPhone': phone,
+            'updatedAt': FieldValue.serverTimestamp(),
+          }, SetOptions(merge: true));
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Public Helpdesk number saved as $phone.')),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not update the public number.')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: const Color(0xFFF8F6FC),
@@ -128,43 +186,71 @@ class OwnerSupportAccessScreen extends StatelessWidget {
                 .map((value) => value.toString())
                 .toList()
               ..sort();
-        return ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            const Text(
-              'Only verified phone numbers listed here can open the Helpdesk inbox and inspect customer orders. Admin UID access remains governed separately.',
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: () => _addPhone(context),
-              icon: const Icon(Icons.person_add_alt_1),
-              label: const Text('Grant access to a phone'),
-            ),
-            const SizedBox(height: 16),
-            if (numbers.isEmpty)
-              const Card(
-                child: Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text('No Helpdesk phone access has been granted.'),
+        return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance
+              .collection('config')
+              .doc('public_contact')
+              .snapshots(),
+          builder: (context, contactSnapshot) {
+            final publicPhone =
+                contactSnapshot.data?.data()?['helpdeskPhone']?.toString() ??
+                '+917385872697';
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                const Text(
+                  'Only verified phone numbers listed here can open the Helpdesk inbox and inspect customer orders. Admin UID access remains governed separately.',
                 ),
-              ),
-            for (final phone in numbers)
-              Card(
-                color: Colors.white,
-                child: ListTile(
-                  leading: const CircleAvatar(
-                    child: Icon(Icons.support_agent_outlined),
-                  ),
-                  title: Text(phone),
-                  subtitle: const Text('Verified-phone Helpdesk access'),
-                  trailing: IconButton(
-                    tooltip: 'Remove access',
-                    onPressed: () => _removePhone(context, phone),
-                    icon: const Icon(Icons.person_remove_alt_1_outlined),
+                const SizedBox(height: 16),
+                Card(
+                  color: Colors.white,
+                  child: ListTile(
+                    leading: const CircleAvatar(
+                      child: Icon(Icons.public_outlined),
+                    ),
+                    title: const Text('Customer Helpdesk contact'),
+                    subtitle: Text('WhatsApp · $publicPhone'),
+                    trailing: IconButton(
+                      tooltip: 'Change public number',
+                      onPressed: () =>
+                          _updatePublicHelpdeskPhone(context, publicPhone),
+                      icon: const Icon(Icons.edit_outlined),
+                    ),
                   ),
                 ),
-              ),
-          ],
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () => _addPhone(context),
+                  icon: const Icon(Icons.person_add_alt_1),
+                  label: const Text('Grant access to a phone'),
+                ),
+                const SizedBox(height: 16),
+                if (numbers.isEmpty)
+                  const Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('No Helpdesk phone access has been granted.'),
+                    ),
+                  ),
+                for (final phone in numbers)
+                  Card(
+                    color: Colors.white,
+                    child: ListTile(
+                      leading: const CircleAvatar(
+                        child: Icon(Icons.support_agent_outlined),
+                      ),
+                      title: Text(phone),
+                      subtitle: const Text('Verified-phone Helpdesk access'),
+                      trailing: IconButton(
+                        tooltip: 'Remove access',
+                        onPressed: () => _removePhone(context, phone),
+                        icon: const Icon(Icons.person_remove_alt_1_outlined),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
         );
       },
     ),

@@ -96,10 +96,10 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       });
     }
     try {
-      final response = await WorkspaceCallable.call(
-        'listHelpdeskOrders',
-        <String, dynamic>{'limit': 1, 'includeAdminOverview': true},
-      );
+      final response = await _callListHelpdeskOrders(<String, dynamic>{
+        'limit': 1,
+        'includeAdminOverview': true,
+      });
       _logOwnerDashboardTiming(
         'owner_dashboard.helpdesk_overview.function_done',
         timer,
@@ -138,7 +138,7 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
           'permission-denied' =>
             'Configured Admin access is required to view Helpdesk totals.',
           'unauthenticated' =>
-            'Firebase could not verify your sign-in. Sign in again and retry.',
+            'SuiSakhi could not verify your app session. Sign in again inside the app, then retry.',
           'not-found' =>
             'The staging Helpdesk function is not deployed to this Firebase project.',
           _ =>
@@ -231,10 +231,9 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       });
     }
     try {
-      final response = await WorkspaceCallable.call(
-        'listHelpdeskOrders',
-        <String, dynamic>{'limit': 500},
-      );
+      final response = await _callListHelpdeskOrders(<String, dynamic>{
+        'limit': 500,
+      });
       _logOwnerDashboardTiming('owner_dashboard.orders.function_done', timer);
       final payload = Map<String, dynamic>.from(response.data as Map);
       final rows = (payload['orders'] as List<dynamic>? ?? const [])
@@ -275,9 +274,13 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
       if (!mounted || background) return;
       setState(() {
         _loadingOperationsOrders = false;
-        _operationsOrdersError = error.code == 'permission-denied'
-            ? 'Configured Admin access is required to view service orders.'
-            : 'All-service order totals are not available. Please retry.';
+        _operationsOrdersError = switch (error.code) {
+          'permission-denied' =>
+            'Configured Admin access is required to view service orders.',
+          'unauthenticated' =>
+            'SuiSakhi could not verify your app session. Sign in again inside the app, then retry.',
+          _ => 'All-service order totals are not available. Please retry.',
+        };
       });
     } catch (error) {
       _logOwnerDashboardTiming(
@@ -296,6 +299,26 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
         _ordersRefreshQueued = false;
         _loadOrders(background: true);
       }
+    }
+  }
+
+  Future<dynamic> _callListHelpdeskOrders(Map<String, dynamic> payload) async {
+    Future<dynamic> call() =>
+        WorkspaceCallable.call('listHelpdeskOrders', payload);
+
+    try {
+      return await call();
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code != 'unauthenticated') rethrow;
+      final auth = FirebaseAuth.instance;
+      var user = auth.currentUser;
+      user ??= await auth.authStateChanges().first.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => null,
+      );
+      if (user == null) rethrow;
+      await user.getIdToken(true);
+      return call();
     }
   }
 
@@ -1487,6 +1510,12 @@ class _OwnerDashboardScreenState extends State<OwnerDashboardScreen> {
             icon: Icons.route_outlined,
             color: const Color(0xFF4CAF50),
             actions: [
+              (
+                'Special Order Management',
+                Icons.event_note_outlined,
+                const Color(0xFF795548),
+                () => context.push('/owner/special-orders'),
+              ),
               (
                 'Tailor Order Routing',
                 Icons.receipt_long_rounded,
