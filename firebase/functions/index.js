@@ -20,6 +20,7 @@ const {
   createCatalogueStorageTrigger,
 } = require("./catalogue_processor/catalogue_trigger");
 const catalogueAi = require("./catalogue_ai");
+const msg91Otp = require("./msg91_otp");
 const { defineSecret } = require("firebase-functions/params");
 const {
   createFirestoreRateLimiter,
@@ -74,6 +75,10 @@ exports.smartAssistV2 = onCallV2(
       app: request.app,
     }),
 );
+
+exports.otpPlanBStart = msg91Otp.otpPlanBStart;
+exports.otpPlanBVerify = msg91Otp.otpPlanBVerify;
+exports.otpPlanBCleanup = msg91Otp.otpPlanBCleanup;
 
 const catalogueAiFunctions = catalogueAi.createCatalogueAiFunctions({
   functions,

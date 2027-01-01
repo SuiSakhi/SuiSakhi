@@ -1,5 +1,24 @@
 # UAT to production promotion
 
+## Production MSG91 OTP mapping
+
+The Production source configuration references the existing MSG91 OTP template
+that is already mapped to the approved DLT template. The MSG91 template ID is
+`6b25f62baee3b97e550652a2`; the DLT template ID is `1777179759692504957`,
+with sender/header `MUMNES`. Keep the approved text and sender unchanged unless
+the corresponding DLT record is changed and approved.
+
+The source defines Production callables with Firebase App Check and short-lived
+encrypted OTP challenge records. They require Production Secret Manager values named
+`MSG91_AUTH_KEY` and `OTP_PLAN_B_HMAC_KEY`; generate a distinct HMAC secret for
+Production and never store either secret in Git or client configuration. The
+initial server quota is 100 OTP sends per project per UTC day, in addition to
+per-phone and per-IP limits. Review delivery, abuse, budget and account-linking
+behavior before increasing that quota or releasing the route. Production
+deployment remains gated on an explicit release instruction, the Production
+secrets, service-account token-signing access, and real-device App Check/SMS
+verification.
+
 Use the reviewed UAT commit as the source of the release. Record its commit SHA
 and the test results in the release record. UAT changes are committed and pushed
 to `origin/suisakhi-uat` after each completed task by default.

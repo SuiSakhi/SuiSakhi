@@ -28,9 +28,12 @@ void _logLoginTiming(String phase, Stopwatch timer) {
   );
 }
 
-// The MSG91 functions are deployed for UAT only. Other projects retain
-// their existing Firebase Phone Auth flow.
-bool get _useUatMsg91 => Firebase.app().options.projectId == 'suisakhi-uat';
+// UAT and Production use the App Check-protected MSG91 OTP callables.
+// Other Firebase projects retain their existing Firebase Phone Auth flow.
+bool get _useMsg91Otp {
+  final projectId = Firebase.app().options.projectId;
+  return projectId == 'suisakhi-uat' || projectId == 'suisakhi-prod';
+}
 
 String _formatMsg91Error(
   FirebaseFunctionsException e, {
@@ -47,9 +50,9 @@ String _formatMsg91Error(
       return 'Too many requests. Please wait before trying again.';
     case 'unauthenticated':
     case 'permission-denied':
-      if (kDebugMode && _useUatMsg91) {
-        return 'UAT device verification failed. Ask your tester administrator to '
-            'check this device’s Firebase App Check debug-token registration.';
+      if (kDebugMode && _useMsg91Otp) {
+        return 'App verification failed. Ask your tester administrator to check '
+            'this device’s Firebase App Check registration.';
       }
       return 'Verification is unavailable for this app or account. Contact support.';
     default:
@@ -1122,7 +1125,7 @@ class _LoginScreenState extends State<LoginScreen> {
     _phoneAuthModel.collectedDisplayName = name;
     _phoneAuthModel.phoneDisplay = display;
 
-    if (_useUatMsg91) {
+    if (_useMsg91Otp) {
       if (!RegExp(r'^\+91[6-9][0-9]{9}$').hasMatch(e164)) {
         _cancelPhoneWatchdog();
         _phoneAuthModel.setFailed('Enter a valid Indian mobile number.');
@@ -1243,7 +1246,7 @@ class _LoginScreenState extends State<LoginScreen> {
     if (_phoneAuthModel.loading) return;
     final timer = Stopwatch()..start();
     _logLoginTiming('otp_submit.start', timer);
-    final vid = _useUatMsg91
+    final vid = _useMsg91Otp
         ? _phoneAuthModel.msg91ChallengeId
         : _phoneAuthModel.verificationId;
     final otpCtrl = _phoneAuthModel.otpController;
@@ -1258,7 +1261,7 @@ class _LoginScreenState extends State<LoginScreen> {
     }
     _phoneAuthModel.clearError();
     _phoneAuthModel.setLoading(true);
-    if (_useUatMsg91) {
+    if (_useMsg91Otp) {
       final generation = _phoneAuthModel.beginRequest();
       try {
         final result =
