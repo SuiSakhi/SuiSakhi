@@ -4,6 +4,7 @@ import '../../models/partner_application.dart';
 import '../../models/security_template.dart';
 import '../../services/partner_agreement_service.dart';
 import '../../services/payout_config_service.dart';
+import '../common/suisakhi_policy_links.dart';
 
 /// Collects affirmative, document-by-document Partner agreement acceptance.
 class PartnerAgreementAcceptanceDialog extends StatefulWidget {
@@ -162,6 +163,8 @@ class _PartnerAgreementAcceptanceDialogState
             'Safety documents appear when they apply to this service category. '
             'Open and accept each document before submitting.',
           ),
+          const SizedBox(height: 10),
+          const SuiSakhiPolicyLinks(compact: true),
           const SizedBox(height: 16),
           Card(
             color: const Color(0xFFFFF6E2),

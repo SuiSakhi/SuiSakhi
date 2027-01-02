@@ -40,6 +40,7 @@ import '../../services/customer_fabric_asset_service.dart';
 import '../../models/design_metadata.dart';
 import '../../services/order_service.dart';
 import '../../widgets/common/custom_button.dart';
+import '../../widgets/common/suisakhi_policy_links.dart';
 import '../../widgets/common/measurement_unit_toggle.dart';
 import '../../services/order_draft_service.dart';
 import '../../services/garment_measurement_engine.dart';
@@ -2526,6 +2527,12 @@ class _DressDesignerScreenState extends State<DressDesignerScreen> {
               ),
             ),
           ),
+        const SizedBox(height: 10),
+        const SuiSakhiPolicyLinks(
+          title: 'Order terms and customer policies · v0.6',
+          checkoutOnly: true,
+          compact: true,
+        ),
       ],
     );
   }

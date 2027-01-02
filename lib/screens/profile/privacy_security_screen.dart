@@ -5,6 +5,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_text_styles.dart';
 import '../../models/security_template.dart';
 import '../../services/security_template_service.dart';
+import '../../widgets/common/suisakhi_policy_links.dart';
 
 class PrivacySecurityScreen extends StatefulWidget {
   const PrivacySecurityScreen({super.key, required this.audience});
@@ -38,10 +39,19 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
               'Privacy & Security failed to load for ${widget.audience}: '
               '${snapshot.error}\n${snapshot.stackTrace}',
             );
-            return const _Message(
-              icon: Icons.lock_outline_rounded,
-              title: 'Privacy information is unavailable',
-              message: 'Please try again later or contact SuiSakhi support.',
+            return Column(
+              children: [
+                const Expanded(
+                  child: _Message(
+                    icon: Icons.lock_outline_rounded,
+                    title: 'Privacy information is unavailable',
+                    message:
+                        'Please try again later or contact SuiSakhi support.',
+                  ),
+                ),
+                const SuiSakhiPolicyLinks(),
+                const SizedBox(height: 12),
+              ],
             );
           }
           if (!snapshot.hasData) {
@@ -49,18 +59,27 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
           }
           final templates = snapshot.data!;
           if (templates.isEmpty) {
-            return _Message(
-              icon: Icons.verified_user_outlined,
-              title: 'Information is being prepared',
-              message: isPartner
-                  ? 'Approved partner privacy, security and legal information will appear here.'
-                  : 'Approved privacy, security and legal information will appear here.',
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                _Message(
+                  icon: Icons.verified_user_outlined,
+                  title: 'Information is being prepared',
+                  message: isPartner
+                      ? 'Approved partner privacy, security and legal information will appear here.'
+                      : 'Approved privacy, security and legal information will appear here.',
+                ),
+                const SizedBox(height: 12),
+                const SuiSakhiPolicyLinks(),
+              ],
             );
           }
 
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
+              const SuiSakhiPolicyLinks(),
+              const SizedBox(height: 12),
               Text(
                 isPartner
                     ? 'Privacy, security and legal information for your SuiSakhi partner account.'

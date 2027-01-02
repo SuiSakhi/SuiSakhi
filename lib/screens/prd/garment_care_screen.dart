@@ -21,6 +21,7 @@ import '../../services/garment_care_service.dart';
 import '../../services/order_instruction_media_service.dart';
 import '../../services/payout_config_service.dart';
 import '../../widgets/audio_note_player.dart';
+import '../../widgets/common/suisakhi_policy_links.dart';
 import '../../widgets/orders/order_tracking_tag.dart';
 
 String _garmentCarePaymentError(FirebaseFunctionsException error) {
@@ -1531,6 +1532,12 @@ class _GarmentCareScreenState extends State<GarmentCareScreen> {
                   child: const Text(
                     'This is an estimate from SuiSakhi’s active rate card. Each Partner will inspect the garments and request your approval if the final care plan or price changes.',
                   ),
+                ),
+                const SizedBox(height: 8),
+                const SuiSakhiPolicyLinks(
+                  title: 'Order terms and customer policies · v0.6',
+                  checkoutOnly: true,
+                  compact: true,
                 ),
                 const SizedBox(height: 10),
                 TextButton.icon(

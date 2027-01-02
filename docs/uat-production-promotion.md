@@ -190,3 +190,26 @@ Before promotion, verify the production gateway identity and bucket permissions,
 review the production branch's separate tailoring checkpoint, and reconcile
 the shared changes without overwriting environment settings. Production release
 and branch updates require an explicit release instruction.
+
+## Shared app source sync — 2027-01-02
+
+UAT and Production now carry the same shared app changes for the v0.6 policy
+pack, MSG91 login routing, and Measurement Partner application lifecycle.
+
+- Centralized the eight permanent MummasNest policy URLs and linked them from
+  profile setup, Privacy & Legal, Helpdesk, partner agreement review, tailoring
+  payment review, and Garment Care checkout.
+- The Measurement Partner screen uses the same common identity-document and
+  legal-consent lifecycle as other Partner applications. Category-specific
+  measurement details remain in that screen and its service.
+- The shared login screen recognizes both Firebase project IDs. The UAT and
+  Production OTP function implementations, secrets, project configuration,
+  and callable gateways remain separate environment settings.
+
+Focused verification on the UAT source passed: Dart analysis found no issues;
+`flutter test test/suisakhi_policy_links_test.dart
+test/partner_agreement_acceptance_dialog_test.dart
+test/partner_availability_ui_test.dart` passed 5 tests. This is source-level
+verification only: it does not establish signed-device onboarding, live OTP,
+cloud resource, or production deployment parity. No Firebase resource or
+production data was changed as part of this source sync.

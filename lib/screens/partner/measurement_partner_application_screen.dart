@@ -13,11 +13,11 @@ import '../../models/operating_schedule.dart';
 import '../../models/partner_application.dart';
 import '../../models/partner_capability_selection.dart';
 import '../../services/measurement_partner_application_service.dart';
-import '../../widgets/partner/partner_agreement_acceptance_dialog.dart';
 import '../../services/partner_service.dart';
 import '../../widgets/address/address_form_section.dart';
 import '../../widgets/capability/capability_multi_selector.dart';
 import '../../widgets/partner/partner_basic_details_section.dart';
+import '../../widgets/partner/partner_application_lifecycle_section.dart';
 import '../../widgets/partner/service_area_pincode_field.dart';
 import '../../widgets/schedule/operating_schedule_field.dart';
 
@@ -44,18 +44,12 @@ import '../../widgets/schedule/operating_schedule_field.dart';
 // - Maximum travel distance
 // - Measurement service notes
 //
-// IMPORTANT:
+// COMMON LIFECYCLE:
 //
-// This milestone creates or resumes a Measurement Partner draft and saves
-// common Basic Details.
-//
-// Measurement-specific Address, Schedule, Capabilities, Capacity, and Notes
-// remain UI-only until extension persistence is connected.
-//
-// It does not:
-// - Submit a Partner application.
-// - Change KYC.
-// - Activate a Partner profile.
+// Draft and category-specific details remain owned by this screen and its
+// service. Shared lifecycle actions handle identity documents, legal
+// acceptance, submission status, reapplication, and navigation for every
+// Partner category. Submission does not verify KYC or activate a Partner.
 // - Change the working Tailor workflow.
 //
 // MEASUREMENT AUTHORITY:
@@ -124,13 +118,6 @@ class _MeasurementPartnerApplicationScreenState
 
     return status == PartnerApplicationStatus.draft ||
         status == PartnerApplicationStatus.changesRequested;
-  }
-
-  bool get _isUnderAdminReview {
-    final status = _application?.status;
-
-    return status == PartnerApplicationStatus.submitted ||
-        status == PartnerApplicationStatus.underReview;
   }
 
   bool get _canSaveDraft {
@@ -1166,7 +1153,7 @@ class _MeasurementPartnerApplicationScreenState
   //
   // Submission does not verify KYC or activate a Partner profile.
   // ==========================================================================
-  Future<void> _submitForReview() async {
+  Future<void> _submitForReview(Map<String, dynamic> legalAcceptance) async {
     if (_saving) {
       return;
     }
@@ -1204,22 +1191,6 @@ class _MeasurementPartnerApplicationScreenState
 
       return;
     }
-
-    Map<String, dynamic>? legalAcceptance;
-    try {
-      legalAcceptance = await PartnerAgreementAcceptanceDialog.show(
-        context,
-        application,
-      );
-    } catch (error) {
-      if (!mounted) return;
-      final message = error.toString().replaceFirst('Bad state: ', '');
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
-      return;
-    }
-    if (legalAcceptance == null || !mounted) return;
 
     setState(() {
       _saving = true;
@@ -1430,109 +1401,18 @@ class _MeasurementPartnerApplicationScreenState
   // COMMON PARTNER FOUNDATION: APPLICATION ACTIONS
   // ==========================================================================
   Widget _buildActions() {
-    final status = _application?.status;
+    final application = _application;
+    if (application == null) return const SizedBox.shrink();
 
-    if (status == PartnerApplicationStatus.rejected) {
-      return Column(
-        children: [
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: _saving ? null : _applyAgain,
-              icon: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(Icons.refresh_rounded),
-              label: Text(
-                _saving ? 'Creating New Application...' : 'Apply Again',
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              onPressed: _saving ? null : _continueLater,
-              icon: const Icon(Icons.arrow_back_rounded),
-              label: const Text('Back to Partner Opportunities'),
-            ),
-          ),
-        ],
-      );
-    }
-
-    if (status == PartnerApplicationStatus.approved ||
-        status == PartnerApplicationStatus.suspended ||
-        status == PartnerApplicationStatus.inactive) {
-      return SizedBox(
-        width: double.infinity,
-        child: OutlinedButton.icon(
-          onPressed: _saving ? null : _continueLater,
-          icon: const Icon(Icons.arrow_back_rounded),
-          label: const Text('Back to Partner Opportunities'),
-        ),
-      );
-    }
-
-    if (_isUnderAdminReview) {
-      return SizedBox(
-        width: double.infinity,
-        child: OutlinedButton.icon(
-          onPressed: _saving ? null : _continueLater,
-          icon: const Icon(Icons.arrow_back_rounded),
-          label: const Text('Back to Partner Opportunities'),
-        ),
-      );
-    }
-
-    return Column(
-      children: [
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: _canSaveDraft ? _saveDraft : null,
-            icon: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const Icon(Icons.save_outlined),
-            label: Text(_saving ? 'Saving Draft...' : 'Save Draft'),
-          ),
-        ),
-        const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: _canSubmit ? _submitForReview : null,
-            icon: const Icon(Icons.send_rounded),
-            label: Text(
-              status == PartnerApplicationStatus.changesRequested
-                  ? 'Resubmit For Review'
-                  : 'Submit For Review',
-            ),
-          ),
-        ),
-        const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: _saving ? null : _continueLater,
-            icon: const Icon(Icons.schedule_outlined),
-            label: const Text('Continue Later'),
-          ),
-        ),
-      ],
+    return PartnerApplicationLifecycleActions(
+      application: application,
+      saving: _saving,
+      canSaveDraft: _canSaveDraft,
+      canSubmit: _canSubmit,
+      onSaveDraft: _saveDraft,
+      onSubmitForReview: _submitForReview,
+      onApplyAgain: _applyAgain,
+      onContinueLater: _continueLater,
     );
   }
 

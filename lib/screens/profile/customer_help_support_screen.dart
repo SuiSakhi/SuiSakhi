@@ -9,6 +9,7 @@ import '../../core/order_sorting.dart';
 import '../../services/customer_support_service.dart';
 import '../../services/order_lifecycle_service.dart';
 import '../../services/smart_assist_service.dart';
+import '../../widgets/common/suisakhi_policy_links.dart';
 import '../../widgets/smart_assist/speech_playback_button.dart';
 
 const _supportPurple = Color(0xFF5B35D5);
@@ -2532,6 +2533,8 @@ class _SupportContactCard extends StatelessWidget {
             style: TextStyle(color: _supportMuted),
           ),
           const SizedBox(height: 10),
+          const SuiSakhiPolicyLinks(compact: true),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 4,
             runSpacing: 4,
@@ -2566,9 +2569,9 @@ class _SupportContactCard extends StatelessWidget {
               ),
               TextButton.icon(
                 onPressed: () =>
-                    _open(context, Uri.parse('https://www.suisakhi.com')),
+                    _open(context, Uri.parse(SuiSakhiPolicyLinks.landing)),
                 icon: const Icon(Icons.language_outlined),
-                label: const Text('www.suisakhi.com'),
+                label: const Text('SuiSakhi website'),
               ),
             ],
           ),
