@@ -22,6 +22,13 @@ function auth(uid) {
   return {auth: {uid, token: {phone_number: '+15550000999'}}};
 }
 
+function futurePickupAtMillis() {
+  const indiaDate = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: 'numeric', day: 'numeric',
+  }).formatToParts(new Date()).map(({type, value}) => [type, value]));
+  return Date.UTC(Number(indiaDate.year), Number(indiaDate.month) - 1, Number(indiaDate.day) + 1, 3, 30);
+}
+
 async function seedInvoice(label) {
   const orderId = `${testRunId}-${label}-order`;
   const deliveryGroupId = `${testRunId}-${label}-group`;
@@ -461,7 +468,7 @@ test('Garment Care checkout creates a linked order, job, garment identity and pi
   priorPricingPointer = oldPointer.exists ? oldPointer.data() : null;
   priorSequenceCounter = oldCounter.exists ? oldCounter.data() : null;
 
-  const pickupAtMillis = Date.parse('2027-01-01T03:30:00Z');
+  const pickupAtMillis = futurePickupAtMillis();
   await Promise.all([
     db.collection('accounts').doc(accountId).set({mobileE164: '+15550000999'}),
     db.collection('accounts').doc(accountId).collection('profiles').doc(profileId).set({
@@ -604,7 +611,7 @@ test('Garment Care checkout preserves one-group and multi-group cart shapes', as
       expectedGarments: 2, expectedItems: 4, expectedJobs: 4,
     },
   ];
-  const pickupAtMillis = Date.parse('2027-01-01T03:30:00Z');
+  const pickupAtMillis = futurePickupAtMillis();
 
   for (const scenario of cases) {
     const checkoutId = `${testRunId}-${scenario.name}`;

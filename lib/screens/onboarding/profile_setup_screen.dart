@@ -10,6 +10,7 @@ import '../../core/app_state.dart';
 import '../../models/user_profile.dart';
 import '../../services/profile_photo_service.dart';
 import '../../widgets/common/custom_button.dart';
+import '../../widgets/common/suisakhi_policy_links.dart';
 
 String _profilePhotoStorageMessage(FirebaseException e) {
   final c = e.code.toLowerCase();
@@ -403,6 +404,8 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
                   ],
                 ),
                 const SizedBox(height: 48),
+                const SuiSakhiPolicyLinks(compact: true),
+                const SizedBox(height: 16),
 
                 PrimaryButton(
                   label: 'Continue',

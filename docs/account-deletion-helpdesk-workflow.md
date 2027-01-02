@@ -81,10 +81,11 @@ handled or migrated deliberately; rollback must not delete them.
 
 ## Release checks still required
 
-The production source change is not a deployment. Deploy the callable/rules
-change only after Firebase CLI authentication is restored and `suisakhi-prod`
-is re-verified. Build and release the Android app using the production Play
-upload signing configuration. Google Play also requires a working external web
-resource for deletion requests; the repository currently has no Firebase
-Hosting configuration, so the email address still needs a publicly accessible
-web page before it can be entered as the Play Console URL.
+The source change is not a deployment. Deploy the callable/rules change only
+after Firebase CLI authentication is restored and `suisakhi-prod` is
+re-verified. Build and release the Android app using the production Play upload
+signing configuration. The public account-deletion page is now available at
+https://www.mummasnest.com/suisakhi/delete-account/ and can be used as the
+Google Play account-deletion URL. This page and the Helpdesk intake do not
+perform the actual erasure; fulfillment still requires the approved executor
+or a completed, auditable manual process.

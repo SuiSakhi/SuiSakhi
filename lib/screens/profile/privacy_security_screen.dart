@@ -8,6 +8,7 @@ import '../../core/constants/app_text_styles.dart';
 import '../../models/security_template.dart';
 import '../../services/customer_support_service.dart';
 import '../../services/security_template_service.dart';
+import '../../widgets/common/suisakhi_policy_links.dart';
 
 class PrivacySecurityScreen extends StatefulWidget {
   const PrivacySecurityScreen({super.key, required this.audience});
@@ -47,8 +48,11 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
                 const _Message(
                   icon: Icons.lock_outline_rounded,
                   title: 'Privacy information is unavailable',
-                  message: 'Please try again later or contact SuiSakhi support.',
+                  message:
+                      'Please try again later or contact SuiSakhi support.',
                 ),
+                const SizedBox(height: 12),
+                const SuiSakhiPolicyLinks(),
                 const SizedBox(height: 12),
                 const _AccountDeletionHelpdeskCard(),
               ],
@@ -70,6 +74,8 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
                       : 'Approved privacy, security and legal information will appear here.',
                 ),
                 const SizedBox(height: 12),
+                const SuiSakhiPolicyLinks(),
+                const SizedBox(height: 12),
                 const _AccountDeletionHelpdeskCard(),
               ],
             );
@@ -78,6 +84,8 @@ class _PrivacySecurityScreenState extends State<PrivacySecurityScreen> {
           return ListView(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
             children: [
+              const SuiSakhiPolicyLinks(),
+              const SizedBox(height: 12),
               Text(
                 isPartner
                     ? 'Privacy, security and legal information for your SuiSakhi partner account.'
@@ -350,20 +358,22 @@ class _AccountDeletionHelpdeskCardState
               if (snapshot.hasError || !snapshot.hasData) {
                 return const SizedBox.shrink();
               }
-              final requests = snapshot.data!.docs
-                  .where(
-                    (ticket) =>
-                        ticket.data()['category'] == 'Account Deletion Request',
-                  )
-                  .toList()
-                ..sort((a, b) {
-                  final aDate = a.data()['createdAt'];
-                  final bDate = b.data()['createdAt'];
-                  if (aDate is Timestamp && bDate is Timestamp) {
-                    return bDate.toDate().compareTo(aDate.toDate());
-                  }
-                  return 0;
-                });
+              final requests =
+                  snapshot.data!.docs
+                      .where(
+                        (ticket) =>
+                            ticket.data()['category'] ==
+                            'Account Deletion Request',
+                      )
+                      .toList()
+                    ..sort((a, b) {
+                      final aDate = a.data()['createdAt'];
+                      final bDate = b.data()['createdAt'];
+                      if (aDate is Timestamp && bDate is Timestamp) {
+                        return bDate.toDate().compareTo(aDate.toDate());
+                      }
+                      return 0;
+                    });
               if (requests.isEmpty) return const SizedBox.shrink();
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -386,8 +396,12 @@ class _AccountDeletionHelpdeskCardState
                         '${(ticket.data()['response']?.toString().trim().isNotEmpty ?? false) ? '\nHelpdesk: ${ticket.data()['response']}' : ''}',
                       ),
                       isThreeLine:
-                          (ticket.data()['response']?.toString().trim().isNotEmpty ??
-                              false),
+                          (ticket
+                              .data()['response']
+                              ?.toString()
+                              .trim()
+                              .isNotEmpty ??
+                          false),
                     ),
                 ],
               );

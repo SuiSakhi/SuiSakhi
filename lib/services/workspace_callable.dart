@@ -3,7 +3,7 @@ import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 
-/// Routes affected UAT operations through the App Check protected endpoint.
+/// Routes environment-specific operations through App Check protected gateways.
 class WorkspaceCallable {
   WorkspaceCallable._();
 
@@ -128,6 +128,14 @@ class WorkspaceCallable {
     'waiveOrderCancellationFee',
   };
 
+  static const _productionWorkspaceOperations = <String>{
+    'getMeasurementPartnerAssignments',
+    'listHelpdeskOrders',
+    'setQuickCarePartnerAvailability',
+    'setTailorAvailability',
+    'updateGarmentCareDeliveryPartnerAvailability',
+  };
+
   static Future<HttpsCallableResult<dynamic>> call(
     String name, [
     dynamic data,
@@ -138,6 +146,18 @@ class WorkspaceCallable {
       final callable = functions.httpsCallable(
         'workspaceOperationsV2',
         options: HttpsCallableOptions(timeout: const Duration(seconds: 180)),
+      );
+      final payload = <String, dynamic>{
+        'operation': name,
+        'payload': data ?? <String, dynamic>{},
+      };
+      return _callWithOneCredentialRefresh(callable, payload);
+    }
+    if (Firebase.app().options.projectId == 'suisakhi-prod' &&
+        _productionWorkspaceOperations.contains(name)) {
+      final callable = functions.httpsCallable(
+        'partnerAvailabilityV2',
+        options: HttpsCallableOptions(timeout: const Duration(seconds: 60)),
       );
       final payload = <String, dynamic>{
         'operation': name,

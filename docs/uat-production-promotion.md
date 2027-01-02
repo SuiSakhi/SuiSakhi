@@ -238,3 +238,38 @@ and the production upload-key environment values. No production upload key was
 provided or found in this worktree, so an Android App Bundle cannot yet be
 built for Play upload. Verify Play Integrity/App Check against the Play signing
 certificate after the first internal upload.
+
+## Shared app source sync — 2027-01-02
+
+The shared application changes from UAT were reconciled into the Production
+branch. Both branches now carry the same policy-link widget and integration,
+common Partner application lifecycle for Measurement Partners, login routing
+for both Firebase project IDs, and account-deletion Helpdesk request flow.
+
+- The eight v0.6 MummasNest policy URLs are linked from profile setup,
+  Privacy & Legal, Helpdesk, partner agreement review, tailoring payment
+  review, and Garment Care checkout.
+- Measurement Partner applications use the common identity-document and
+  legal-consent lifecycle. Category-specific measurement details remain owned
+  by the Measurement Partner screen and service.
+- The production client routes the relevant availability and Helpdesk
+  operations through `partnerAvailabilityV2`; UAT routes the same operations
+  through its UAT workspace gateway. These are separate environment entry
+  points with authenticated, App Check-protected handlers.
+- Account deletion creates an unlinked Helpdesk request. This workflow does
+  not itself erase Firebase Auth, Firestore, Storage, or processor data;
+  fulfillment remains an approved executor or auditable manual process.
+
+Focused UAT verification passed: Dart analysis reported no issues; three
+Flutter widget suites passed 5 tests; Functions passed 122/122 unit tests; the
+account-deletion Firestore rules test passed; the workspace Functions emulator
+suite passed 9 tests with 1 Storage-dependent test skipped. Focused Production
+verification already run on its current source passed 127 Functions unit tests
+and 3 photo-function tests under local Node 26.5; this does not verify the
+configured Node 22 deployment runtime. No Firebase resource or production data
+was changed during this source sync.
+
+The Production-only dependency/WhatsApp-secret migration, catalogue image
+model change, and their lockfiles are not part of this shared-source sync.
+They still need a Node 22 compatibility check and production secret review
+before promotion or deployment.

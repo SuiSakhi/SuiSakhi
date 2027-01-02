@@ -80,6 +80,9 @@ exports.otpPlanBStart = msg91Otp.otpPlanBStart;
 exports.otpPlanBVerify = msg91Otp.otpPlanBVerify;
 exports.otpPlanBCleanup = msg91Otp.otpPlanBCleanup;
 
+const {createPartnerAvailability} = require("./partner_availability_v2");
+exports.partnerAvailabilityV2 = createPartnerAvailability(() => module.exports);
+
 const catalogueAiFunctions = catalogueAi.createCatalogueAiFunctions({
   functions,
   admin,
