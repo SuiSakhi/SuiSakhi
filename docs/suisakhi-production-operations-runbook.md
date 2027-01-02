@@ -363,6 +363,69 @@ This update corrects earlier status notes in this runbook:
 2. To remove repository access, remove `roles/artifactregistry.reader` and `roles/artifactregistry.writer` from the build service account on `gcf-artifacts` in `us-east1` with `gcloud artifacts repositories remove-iam-policy-binding`.
 3. To remove Storage trigger publishing, run `gcloud projects remove-iam-policy-binding suisakhi-prod --member=serviceAccount:service-563529524313@gs-project-accounts.iam.gserviceaccount.com --role=roles/pubsub.publisher --condition=None`.
 
+## Photo preview invocation remediation — 2 January 2027
+
+This update supersedes the earlier photo-callable 403 status above. It records
+only the Cloud Run invocation configuration change; no Storage rules were
+changed.
+
+### Root cause and scoped change
+
+- The deployed Firebase callable is `getTailoringOrderPhotoPreview`, a Gen 2
+  Node.js 22 function in `us-central1`. Its Cloud Run service is
+  `gettailoringorderphotopreview` at
+  `https://gettailoringorderphotopreview-z4q4weohna-uc.a.run.app`.
+- Before the change, the service had ingress `all`, no
+  `run.googleapis.com/invoker-iam-disabled` annotation, and no Cloud Run IAM
+  bindings. Cloud Run logs recorded HTTP 403 for an empty Authorization header.
+  A no-auth probe returned Cloud Run HTML `403 Forbidden` before the Firebase
+  callable could check Firebase Auth or App Check.
+- The working `partneravailabilityv2` comparator has the
+  `run.googleapis.com/invoker-iam-disabled: "true"` annotation and no service
+  IAM bindings. The photo callable now uses the same narrow invocation
+  configuration.
+- Applied only:
+  `gcloud run services update gettailoringorderphotopreview --no-invoker-iam-check --region=us-central1 --project=suisakhi-prod --quiet`
+- Afterward, the service returned callable JSON
+  `UNAUTHENTICATED` with HTTP 401 to the same unauthenticated probe. This
+  confirms transport reached the Firebase callable's authentication gate.
+  The service-level IAM bindings remain empty; no `allUsers` binding was added.
+- The deployed handler still enforces Firebase Auth and App Check and checks
+  linked order-photo paths, order ownership, assigned partner identity and
+  configured admin/support identity. No function code, Storage rules,
+  Firestore rules, project IAM, OTP secret, or other Cloud Run service changed.
+
+### Validation and boundary
+
+- The deployed source archive was compared with the reviewed local callable
+  source: `index.js` SHA-256
+  `be84642da0a219fdfa123d1426214f7003ea1fd4d3407f61acf6fdcdb673c9a4` and
+  `order_photo_preview.js` SHA-256
+  `af2ec9cebcdc529c28581163e1b95df546538b64afbcb05d50d03367d3bc494e`.
+- In a disposable directory, the deployed package and lockfile installed with
+  Node `v22.24.0`; the existing photo helper suite passed **4/4**. Coverage
+  includes canonical/linked photo paths, assigned owner/partner/staff versus
+  stranger authorization, JPEG preview output, dimension bounding and invalid
+  or oversized image rejection.
+- The no-auth probe is a negative entry-gate test only. Authenticated and
+  App-Check-protected upload, thumbnail/preview retrieval, customer access,
+  assigned-partner access and cross-account denial have **not** yet been
+  exercised from the signed production pilot client. No production synthetic
+  order or photo was created in this batch.
+- Existing Storage rules remain active and unchanged. Do not deploy the
+  direct-read-deny candidate until client compatibility and the complete
+  positive/negative photo matrix are verified, including any Helpdesk screen
+  that still reads a Storage URL directly.
+
+### Rollback
+
+Restore the Cloud Run platform invoker check on this service only:
+
+`gcloud run services update gettailoringorderphotopreview --invoker-iam-check --region=us-central1 --project=suisakhi-prod --quiet`
+
+Then verify that an unauthenticated request again fails at the Cloud Run
+platform layer. This rollback does not alter callable source or Storage rules.
+
 ### Pilot test boundary
 
 Use an authorized test customer and the newly onboarded Tailor with synthetic details. Test order creation, offer/assignment, acceptance, measurements, handover, progress and completion only if the app offers a no-charge route. Stop before live payment, settlement, refund or any irreversible customer-data action. Record a pass/fail screenshot or log for each step. A production order has not yet been run by this remediation.
