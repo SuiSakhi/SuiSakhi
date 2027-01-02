@@ -38,12 +38,17 @@ before(async () => {
 });
 after(async () => { await env?.cleanup(); });
 
-function submission(partnerType, ids) {
+function submission(partnerType, ids, applicationId = partnerType) {
   return {
+    identityDocuments: {
+      aadhaarFront: `partner_application_documents/${applicationId}/owner/aadhaar_front`,
+      aadhaarBack: `partner_application_documents/${applicationId}/owner/aadhaar_back`,
+      addressProof: `partner_application_documents/${applicationId}/owner/address_proof`,
+    },
     status: 'submitted', submittedAt: stamp(), updatedAt: stamp(),
     reviewedAt: null, reviewedByUid: null, reviewNotes: null, rejectionReason: null,
     legalAcceptance: {
-      schemaVersion: 1, applicationId: partnerType, accountId: 'account',
+      schemaVersion: 1, applicationId, accountId: 'account',
       customerProfileId: 'customer', partnerType, acceptedByUid: 'owner',
       verifiedLoginPhone: phone, partnerLegalName: 'Business', signatoryName: 'Owner',
       signatoryCapacity: 'Owner / authorised signatory', consentText,
@@ -68,24 +73,45 @@ test('owner can submit a tailor agreement with the current client payload', asyn
 test('owner can submit all three applicable safety agreements', async () => {
   await assertSucceeds(dbFor('owner', phone).doc('partner_applications/measurementPartner').update(submission('measurementPartner', packs)));
 });
-async function seedApplication(id, status = 'draft') {
+async function seedApplication(id, status = 'draft', partnerType = 'tailor') {
   await env.withSecurityRulesDisabled(async context => {
     await context.firestore().doc('partner_applications/' + id).set({
       applicationId: id, createdByUid: 'owner', accountId: 'account',
-      customerProfileId: 'customer', partnerType: 'tailor', status,
+      customerProfileId: 'customer', partnerType, status,
       reviewedAt: null, reviewedByUid: null, reviewNotes: null,
       rejectionReason: null, approvedPartnerProfileId: null,
     });
   });
 }
 function payloadFor(id) {
-  const payload = submission('tailor', packs.slice(0, 1));
-  payload.legalAcceptance.applicationId = id;
-  return payload;
+  return submission('tailor', packs.slice(0, 1), id);
 }
 test('owner can resubmit a changes-requested application', async () => {
   await seedApplication('resubmit', 'changesRequested');
   await assertSucceeds(dbFor('owner', phone).doc('partner_applications/resubmit').update(payloadFor('resubmit')));
+});
+test('applicant can save basic draft details without changing protected lifecycle data', async () => {
+  await seedApplication('contact-draft');
+  await assertSucceeds(dbFor('owner', phone).doc('partner_applications/contact-draft').update({
+    businessName: 'Synthetic Tailor Studio', contactName: 'Synthetic Owner',
+    mobileE164: phone, email: 'owner@example.invalid', updatedAt: stamp(),
+  }));
+  await assertFails(dbFor('owner', phone).doc('partner_applications/contact-draft').update({
+    status: 'approved', approvedPartnerProfileId: 'untrusted-profile', updatedAt: stamp(),
+  }));
+});
+test('Measurement Partner can save an operational draft while application remains editable', async () => {
+  await seedApplication('measurement-draft', 'draft', 'measurementPartner');
+  await assertSucceeds(dbFor('owner', phone).doc('partner_applications/measurement-draft').update({
+    onboardingData: {extensions: {measurementPartner: {
+      serviceAreaPincodes: ['411001'], operatingDays: ['monday'],
+      appointmentModes: ['in_person'],
+    }}},
+    onboardingUpdatedByUid: 'owner', onboardingUpdatedAt: stamp(), updatedAt: stamp(),
+  }));
+  await assertFails(dbFor('owner', phone).doc('partner_applications/measurement-draft').update({
+    kycStatus: 'verified', updatedAt: stamp(),
+  }));
 });
 test('submission rejects wrong owner, phone, altered text, missing consent, and protected changes', async () => {
   for (const id of ['wrong-owner', 'wrong-phone', 'altered', 'missing', 'protected']) {
@@ -99,7 +125,52 @@ test('submission rejects wrong owner, phone, altered text, missing consent, and 
   const missing = payloadFor('missing');
   missing.legalAcceptance.documents = [];
   await assertFails(dbFor('owner', phone).doc('partner_applications/missing').update(missing));
+  await seedApplication('missing-identity-documents');
+  const noIdentityDocuments = payloadFor('missing-identity-documents');
+  delete noIdentityDocuments.identityDocuments;
+  await assertFails(dbFor('owner', phone)
+    .doc('partner_applications/missing-identity-documents').update(noIdentityDocuments));
   const protectedChange = payloadFor('protected');
   protectedChange.approvedPartnerProfileId = 'unauthorized-profile';
   await assertFails(dbFor('owner', phone).doc('partner_applications/protected').update(protectedChange));
+});
+
+test('configured Admin can start review and request changes while outsiders cannot', async () => {
+  await seedApplication('admin-review', 'submitted');
+  await seedApplication('admin-outsider', 'submitted');
+  await env.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc('config/admin').set({adminUids: ['review-admin']});
+  });
+  const adminDb = dbFor('review-admin', phone);
+  await assertSucceeds(adminDb.doc('partner_applications/admin-review').update({
+    status: 'underReview', reviewedByUid: 'review-admin',
+    reviewedAt: stamp(), updatedAt: stamp(),
+  }));
+  await assertSucceeds(adminDb.doc('partner_applications/admin-review').update({
+    status: 'changesRequested', reviewedByUid: 'review-admin',
+    reviewedAt: stamp(), reviewNotes: 'Please provide the pending document.',
+    rejectionReason: null, updatedAt: stamp(),
+  }));
+  await assertFails(dbFor('outsider', phone).doc('partner_applications/admin-outsider').update({
+    status: 'underReview', reviewedByUid: 'outsider',
+    reviewedAt: stamp(), updatedAt: stamp(),
+  }));
+});
+
+test('configured Admin can reject under-review application with an auditable reason', async () => {
+  await seedApplication('admin-reject', 'underReview');
+  await env.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc('config/admin').set({adminUids: ['review-admin']});
+  });
+  await assertSucceeds(dbFor('review-admin', phone).doc('partner_applications/admin-reject').update({
+    status: 'rejected', rejectionReason: 'Synthetic documents need correction.',
+    rejectedByUid: 'review-admin', rejectedAt: stamp(), reviewedByUid: 'review-admin',
+    reviewedAt: stamp(), updatedAt: stamp(),
+  }));
+  await seedApplication('outsider-reject', 'underReview');
+  await assertFails(dbFor('outsider', phone).doc('partner_applications/outsider-reject').update({
+    status: 'rejected', rejectionReason: 'Synthetic documents need correction.',
+    rejectedByUid: 'outsider', rejectedAt: stamp(), reviewedByUid: 'outsider',
+    reviewedAt: stamp(), updatedAt: stamp(),
+  }));
 });

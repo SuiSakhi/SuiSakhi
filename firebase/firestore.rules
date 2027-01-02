@@ -63,37 +63,28 @@ service cloud.firestore {
       return acceptance is map
         && acceptance.templateId is string
         && acceptance.sourcePackId == packId
+        && acceptedPartnerTemplateDetailsMatch(acceptance, packId, partnerType);
+    }
+
+    function acceptedPartnerTemplateDetailsMatch(acceptance, packId, partnerType) {
+      let template = get(
+        /databases/$(database)/documents/template_security/$(acceptance.templateId)
+      ).data;
+      let categories = template.get('partnerCategories', null);
+      return acceptance.sourcePackId == packId
         && acceptance.accepted == true
         && acceptance.bodySnapshot is string
         && acceptance.bodySnapshot.size() > 0
-        && get(
-          /databases/$(database)/documents/template_security/$(acceptance.templateId)
-        ).data.sourcePackId == packId
-        && get(
-          /databases/$(database)/documents/template_security/$(acceptance.templateId)
-        ).data.isPublished == true
-        && get(
-          /databases/$(database)/documents/template_security/$(acceptance.templateId)
-        ).data.legalReviewComplete == true
-        && get(
-          /databases/$(database)/documents/template_security/$(acceptance.templateId)
-        ).data.body == acceptance.bodySnapshot
-        && get(
-          /databases/$(database)/documents/template_security/$(acceptance.templateId)
-        ).data.audiences is list
-        && get(
-          /databases/$(database)/documents/template_security/$(acceptance.templateId)
-        ).data.audiences.hasAny(['partner'])
-        && get(
-          /databases/$(database)/documents/template_security/$(acceptance.templateId)
-        ).data.partnerCategories is list
+        && template.get('sourcePackId', null) == packId
+        && template.get('isPublished', false) == true
+        && template.get('legalReviewComplete', false) == true
+        && template.get('body', null) == acceptance.bodySnapshot
+        && template.get('audiences', null) is list
+        && template.get('audiences', []).hasAny(['partner'])
+        && categories is list
         && (
-          get(
-            /databases/$(database)/documents/template_security/$(acceptance.templateId)
-          ).data.partnerCategories.size() == 0
-          || get(
-            /databases/$(database)/documents/template_security/$(acceptance.templateId)
-          ).data.partnerCategories.hasAny([partnerType])
+          categories.size() == 0
+          || categories.hasAny([partnerType])
         );
     }
 
@@ -165,14 +156,15 @@ service cloud.firestore {
     // =====================================================
     function ownsActiveCustomerProfile(accountId, profileId) {
       return ownsExistingAccount(accountId)
-        && get(
-          /databases/$(database)/documents/accounts/$(accountId)
-            /profiles/$(profileId)
-        ).data.role == 'customer'
-        && get(
-          /databases/$(database)/documents/accounts/$(accountId)
-            /profiles/$(profileId)
-        ).data.status == 'active';
+        && activeCustomerProfile(accountId, profileId);
+    }
+    function activeCustomerProfile(accountId, profileId) {
+      let profile = get(
+        /databases/$(database)/documents/accounts/$(accountId)
+          /profiles/$(profileId)
+      ).data;
+      return profile.get('role', null) == 'customer'
+        && profile.get('status', null) == 'active';
     }
     // Garment Care Partner identity helper: all operational records are scoped
     // to an approved Partner profile under the authenticated account.
@@ -237,15 +229,13 @@ service cloud.firestore {
     // =====================================================
     function isConfiguredAdmin() {
       return signedIn()
-        && 'adminUids' in get(
-          /databases/$(database)/documents/config/admin
-        ).data
-        && get(
-          /databases/$(database)/documents/config/admin
-        ).data.adminUids is list
-        && request.auth.uid in get(
-          /databases/$(database)/documents/config/admin
-        ).data.adminUids;
+        && isListedAdminUid(request.auth.uid);
+    }
+    function isListedAdminUid(uid) {
+      let adminPath = /databases/$(database)/documents/config/admin;
+      return exists(adminPath)
+        && get(adminPath).data.get('adminUids', null) is list
+        && uid in get(adminPath).data.get('adminUids', []);
     }
 
     function fashionStoreDirectOrderValid(productId, orderId) {
@@ -815,124 +805,10 @@ service cloud.firestore {
     // PURPOSE: Separates applicant-owned onboarding edits from Admin review, KYC, and decision actions.
     // =====================================================
     match /partner_applications/{applicationId} {
-      // =====================================================
-      // RULE-ID: PA-APPLICANT-CREATE-DRAFT
-      // ACTOR: Applicant
-      // RESOURCE: Partner application
-      // OPERATION: Create draft application
-      // STATUS: new -> draft
-      // PURPOSE: Creates an applicant-owned Draft without activating a Partner profile.
-      // =====================================================
-      allow create: if signedIn()
-        && request.resource.data.applicationId == applicationId
-        && request.resource.data.createdByUid == request.auth.uid
-        && request.resource.data.accountId is string
-        && request.resource.data.accountId.size() > 0
-        && request.resource.data.customerProfileId is string
-        && request.resource.data.customerProfileId.size() > 0
-        && ownsActiveCustomerProfile(
-          request.resource.data.accountId,
-          request.resource.data.customerProfileId
-        )
-        && request.resource.data.partnerType in [
-          'tailor',
-          'measurementPartner',
-          'garmentCare',
-          'boutique',
-          'designer',
-          'fabricSupplier',
-          'printing',
-          'embroidery',
-          'rental',
-          'accessories',
-          'brand',
-          'deliveryPartner',
-          'doorstepServices',
-          'other'
-        ]
-        && request.resource.data.status == 'draft'
-        && request.resource.data.reviewedAt == null
-        && request.resource.data.reviewedByUid == null
-        && request.resource.data.reviewNotes == null
-        && request.resource.data.rejectionReason == null
-        && request.resource.data.approvedPartnerProfileId == null;
-
-      // =====================================================
-      // RULE-ID: PA-READ
-      // ACTOR: Applicant or configured Admin
-      // RESOURCE: Partner application
-      // OPERATION: Read application
-      // PURPOSE: Allows Admin review access or applicant access to an owned active Customer profile application.
-      // =====================================================
-      allow read: if isConfiguredAdmin()
-        || (
-          signedIn()
-          && resource.data.createdByUid == request.auth.uid
-          && resource.data.accountId is string
-          && resource.data.customerProfileId is string
-          && ownsActiveCustomerProfile(
-            resource.data.accountId,
-            resource.data.customerProfileId
-          )
-        );
-      // RULE-ID: PA-APPLICANT-SUBMIT
-      // Keep submission separate from the onboarding edit branches so the
-      // rules engine can evaluate the consent transition within its limit.
-      allow update: if signedIn()
-        && resource.data.createdByUid == request.auth.uid
-        && ownsActiveCustomerProfile(
-          resource.data.accountId, resource.data.customerProfileId
-        )
-        && resource.data.status in ['draft', 'changesRequested']
-        && request.resource.data.status == 'submitted'
-        && request.resource.data.submittedAt == request.time
-        && request.resource.data.updatedAt == request.time
-        && request.resource.data.reviewedAt == null
-        && request.resource.data.reviewedByUid == null
-        && request.resource.data.reviewNotes == null
-        && request.resource.data.rejectionReason == null
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'status', 'submittedAt', 'updatedAt', 'reviewedAt',
-          'reviewedByUid', 'reviewNotes', 'rejectionReason', 'legalAcceptance',
-          'identityDocuments'
-        ])
-        && request.resource.data.identityDocuments is map
-        && request.resource.data.identityDocuments.keys().hasAll([
-          'aadhaarFront', 'aadhaarBack', 'addressProof'
-        ])
-        && request.resource.data.identityDocuments.keys().hasOnly([
-          'aadhaarFront', 'aadhaarBack', 'addressProof'
-        ])
-        && request.resource.data.identityDocuments.aadhaarFront
-          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/aadhaar_front'
-        && request.resource.data.identityDocuments.aadhaarBack
-          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/aadhaar_back'
-        && request.resource.data.identityDocuments.addressProof
-          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/address_proof'
-        && request.resource.data.legalAcceptance.accountId == resource.data.accountId
-        && request.resource.data.legalAcceptance.customerProfileId == resource.data.customerProfileId
-        && validPartnerLegalAcceptance(
-          request.resource.data.legalAcceptance, applicationId, resource.data.partnerType
-        );
-      // Configured Admin may reject an application that is under review.
-    // Configured Admin may update the Workshop Details onboarding status.
-  //
-  // Allowed lifecycle:
-  // notStarted -> inProgress
-  // inProgress -> completed
-  // completed -> verified
-  // changesRequired -> inProgress
-  // =====================================================
-  // RULE-ID: PA-ADMIN-WORKSHOP-STATUS
-  // ACTOR: Configured Admin
-  // RESOURCE: Partner application
-  // OPERATION: Update Workshop Details section status
-  // STATUS: underReview -> underReview
-  // SECTION: Workshop Details
-  // PURPOSE: Maintains the governed Workshop Details section-status lifecycle while the application remains under review.
-  // =====================================================
-  allow update: if isConfiguredAdmin()
-    && resource.data.status == 'underReview'
+      function canUpdatePartnerApplication(applicationId) {
+        return isConfiguredAdmin()
+          ? (
+              resource.data.status == 'underReview'
     && request.resource.data.status
         == resource.data.status
     && request.resource.data.applicationId
@@ -1014,21 +890,8 @@ service cloud.firestore {
         'onboardingUpdatedByUid',
         'onboardingUpdatedAt',
         'updatedAt'
-      ]);
-      // Configured Admin may start KYC verification while an application
-      // Configured Admin may mark KYC as verified while an application
-  // is under review and KYC is under verification.
-  // =====================================================
-  // RULE-ID: PA-ADMIN-KYC-VERIFY
-  // ACTOR: Configured Admin
-  // RESOURCE: Partner application
-  // OPERATION: Mark KYC verified
-  // STATUS: underReview -> underReview
-  // KYC: underVerification -> verified
-  // PURPOSE: Completes KYC verification while preserving application ownership and Partner linkage.
-  // =====================================================
-  allow update: if isConfiguredAdmin()
-    && resource.data.status == 'underReview'
+      ])
+            || resource.data.status == 'underReview'
     && request.resource.data.status
         == resource.data.status
     && resource.data.kycStatus == 'underVerification'
@@ -1059,20 +922,8 @@ service cloud.firestore {
         'kycUpdatedAt',
         'kycFailureReason',
         'updatedAt'
-      ]);
-      // Configured Admin may mark KYC as failed with a customer-visible
-      // reason while an application is under review.
-      // =====================================================
-      // RULE-ID: PA-ADMIN-KYC-FAIL
-      // ACTOR: Configured Admin
-      // RESOURCE: Partner application
-      // OPERATION: Mark KYC failed
-      // STATUS: underReview -> underReview
-      // KYC: underVerification -> failed
-      // PURPOSE: Records a customer-visible KYC failure reason without changing application ownership.
-      // =====================================================
-      allow update: if isConfiguredAdmin()
-        && resource.data.status == 'underReview'
+      ])
+            || resource.data.status == 'underReview'
         && request.resource.data.status
             == resource.data.status
         && resource.data.kycStatus == 'underVerification'
@@ -1103,19 +954,8 @@ service cloud.firestore {
             'kycUpdatedAt',
             'kycFailureReason',
             'updatedAt'
-          ]);
-      // is under review.
-      // =====================================================
-      // RULE-ID: PA-ADMIN-KYC-START
-      // ACTOR: Configured Admin
-      // RESOURCE: Partner application
-      // OPERATION: Start KYC verification
-      // STATUS: underReview -> underReview
-      // KYC: notStarted -> underVerification
-      // PURPOSE: Moves KYC from absent or notStarted to underVerification.
-      // =====================================================
-      allow update: if isConfiguredAdmin()
-        && resource.data.status == 'underReview'
+          ])
+            || resource.data.status == 'underReview'
         && request.resource.data.status
             == resource.data.status
         && (
@@ -1145,19 +985,8 @@ service cloud.firestore {
             'kycUpdatedAt',
             'kycFailureReason',
             'updatedAt'
-          ]);
-      // Rejection preserves application ownership and history and requires
-      // a customer-visible reason.
-      // =====================================================
-      // RULE-ID: PA-ADMIN-REJECT
-      // ACTOR: Configured Admin
-      // RESOURCE: Partner application
-      // OPERATION: Reject application
-      // STATUS: underReview -> rejected
-      // PURPOSE: Rejects an under-review application with required audit fields and customer-visible reason.
-      // =====================================================
-      allow update: if isConfiguredAdmin()
-        && resource.data.status == 'underReview'
+          ])
+            || resource.data.status == 'underReview'
         && request.resource.data.status == 'rejected'
         && request.resource.data.applicationId
             == resource.data.applicationId
@@ -1189,21 +1018,8 @@ service cloud.firestore {
             'reviewedByUid',
             'reviewedAt',
             'updatedAt'
-          ]);
-      // Configured Admin may start reviewing a submitted application.
-      //
-      // This operation cannot modify application ownership, Partner type,
-      // applicant-entered information, or approved Partner profile linkage.
-      // =====================================================
-      // RULE-ID: PA-ADMIN-START-REVIEW
-      // ACTOR: Configured Admin
-      // RESOURCE: Partner application
-      // OPERATION: Start application review
-      // STATUS: submitted -> underReview
-      // PURPOSE: Moves a submitted application into Admin review without changing applicant data.
-      // =====================================================
-      allow update: if isConfiguredAdmin()
-        && resource.data.status == 'submitted'
+          ])
+            || resource.data.status == 'submitted'
         && request.resource.data.status == 'underReview'
         && request.resource.data.applicationId
             == resource.data.applicationId
@@ -1227,19 +1043,8 @@ service cloud.firestore {
             'reviewedByUid',
             'reviewedAt',
             'updatedAt'
-          ]);
-      // Configured Admin may request corrections while an application
-      // is under review.
-      // =====================================================
-      // RULE-ID: PA-ADMIN-REQUEST-CHANGES
-      // ACTOR: Configured Admin
-      // RESOURCE: Partner application
-      // OPERATION: Request applicant corrections
-      // STATUS: underReview -> changesRequested
-      // PURPOSE: Returns an under-review application to the applicant with required correction instructions.
-      // =====================================================
-      allow update: if isConfiguredAdmin()
-        && resource.data.status == 'underReview'
+          ])
+            || resource.data.status == 'underReview'
         && request.resource.data.status == 'changesRequested'
         && request.resource.data.applicationId
             == resource.data.applicationId
@@ -1268,20 +1073,8 @@ service cloud.firestore {
             'reviewNotes',
             'rejectionReason',
             'updatedAt'
-          ]);
-
-      // =====================================================
-      // RULE-ID: PA-ADMIN-APPROVE-ACTIVATE
-      // ACTOR: Configured Admin
-      // RESOURCE: Partner Application
-      // OPERATION: Approve and link Partner Business Profile
-      // STATUS: underReview -> approved
-      // KYC: verified -> verified
-      // PURPOSE: Atomically approves the application and links the
-      //          independently activated Partner Business Profile.
-      // =====================================================
-      allow update: if isConfiguredAdmin()
-        && resource.data.status == 'underReview'
+          ])
+            || resource.data.status == 'underReview'
         && request.resource.data.status == 'approved'
         && resource.data.kycStatus == 'verified'
         && request.resource.data.kycStatus == 'verified'
@@ -1357,19 +1150,46 @@ service cloud.firestore {
             'reviewedByUid',
             'reviewedAt',
             'updatedAt'
-          ]);
-          // =====================================================
-          // RULE-ID: PA-APPLICANT-BASIC-DETAILS-STANDALONE
-          // ACTOR: Applicant
-          // RESOURCE: Partner application
-          // OPERATION: Update common Basic Details
-          // STATUS: draft or changesRequested, with no transition
-          // PURPOSE: Provides an independent authorization path for
-          //          common Partner-application Basic Details.
-          // PROTECTS: Ownership, application identity, Customer profile,
-          //           Partner type, lifecycle status, and Partner linkage.
-          // =====================================================
-          allow update: if signedIn()
+          ])
+            )
+          : (
+              signedIn()
+        && resource.data.createdByUid == request.auth.uid
+        && ownsActiveCustomerProfile(
+          resource.data.accountId, resource.data.customerProfileId
+        )
+        && resource.data.status in ['draft', 'changesRequested']
+        && request.resource.data.status == 'submitted'
+        && request.resource.data.submittedAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.reviewedAt == null
+        && request.resource.data.reviewedByUid == null
+        && request.resource.data.reviewNotes == null
+        && request.resource.data.rejectionReason == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'submittedAt', 'updatedAt', 'reviewedAt',
+          'reviewedByUid', 'reviewNotes', 'rejectionReason', 'legalAcceptance',
+          'identityDocuments'
+        ])
+        && request.resource.data.get('identityDocuments', null) is map
+        && request.resource.data.identityDocuments.keys().hasAll([
+          'aadhaarFront', 'aadhaarBack', 'addressProof'
+        ])
+        && request.resource.data.identityDocuments.keys().hasOnly([
+          'aadhaarFront', 'aadhaarBack', 'addressProof'
+        ])
+        && request.resource.data.identityDocuments.aadhaarFront
+          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/aadhaar_front'
+        && request.resource.data.identityDocuments.aadhaarBack
+          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/aadhaar_back'
+        && request.resource.data.identityDocuments.addressProof
+          == 'partner_application_documents/' + applicationId + '/' + request.auth.uid + '/address_proof'
+        && request.resource.data.legalAcceptance.accountId == resource.data.accountId
+        && request.resource.data.legalAcceptance.customerProfileId == resource.data.customerProfileId
+        && validPartnerLegalAcceptance(
+          request.resource.data.legalAcceptance, applicationId, resource.data.partnerType
+        )
+            || signedIn()
             && resource.data.createdByUid == request.auth.uid
             && request.resource.data.createdByUid
                 == resource.data.createdByUid
@@ -1404,15 +1224,8 @@ service cloud.firestore {
                 'additionalContactNumbers',
                 'email',
                 'updatedAt'
-              ]);
-      // =====================================================
-      // RULE-ID: PA-APPLICANT-UPDATE-GATE
-      // ACTOR: Applicant
-      // RESOURCE: Partner application
-      // OPERATION: Enter controlled applicant update branches
-      // PURPOSE: Applies shared authentication, immutable ownership, active Customer profile, and Partner linkage checks before branch-specific edits.
-      // =====================================================
-      allow update: if signedIn()
+              ])
+            || signedIn()
         && resource.data.createdByUid == request.auth.uid
         && request.resource.data.createdByUid
             == resource.data.createdByUid
@@ -1809,7 +1622,114 @@ service cloud.firestore {
                 'updatedAt'
               ])
           )
+        )
+            );
+      }
+      allow update: if canUpdatePartnerApplication(applicationId);
+      // =====================================================
+      // RULE-ID: PA-APPLICANT-CREATE-DRAFT
+      // ACTOR: Applicant
+      // RESOURCE: Partner application
+      // OPERATION: Create draft application
+      // STATUS: new -> draft
+      // PURPOSE: Creates an applicant-owned Draft without activating a Partner profile.
+      // =====================================================
+      allow create: if signedIn()
+        && request.resource.data.applicationId == applicationId
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.accountId is string
+        && request.resource.data.accountId.size() > 0
+        && request.resource.data.customerProfileId is string
+        && request.resource.data.customerProfileId.size() > 0
+        && ownsActiveCustomerProfile(
+          request.resource.data.accountId,
+          request.resource.data.customerProfileId
+        )
+        && request.resource.data.partnerType in [
+          'tailor',
+          'measurementPartner',
+          'garmentCare',
+          'boutique',
+          'designer',
+          'fabricSupplier',
+          'printing',
+          'embroidery',
+          'rental',
+          'accessories',
+          'brand',
+          'deliveryPartner',
+          'doorstepServices',
+          'other'
+        ]
+        && request.resource.data.status == 'draft'
+        && request.resource.data.reviewedAt == null
+        && request.resource.data.reviewedByUid == null
+        && request.resource.data.reviewNotes == null
+        && request.resource.data.rejectionReason == null
+        && request.resource.data.approvedPartnerProfileId == null;
+
+      // =====================================================
+      // RULE-ID: PA-READ
+      // ACTOR: Applicant or configured Admin
+      // RESOURCE: Partner application
+      // OPERATION: Read application
+      // PURPOSE: Allows Admin review access or applicant access to an owned active Customer profile application.
+      // =====================================================
+      allow read: if isConfiguredAdmin()
+        || (
+          signedIn()
+          && resource.data.createdByUid == request.auth.uid
+          && resource.data.accountId is string
+          && resource.data.customerProfileId is string
+          && ownsActiveCustomerProfile(
+            resource.data.accountId,
+            resource.data.customerProfileId
+          )
         );
+
+      // Configured Admin may reject an application that is under review.
+    // Configured Admin may update the Workshop Details onboarding status.
+  //
+  // Allowed lifecycle:
+  // notStarted -> inProgress
+  // inProgress -> completed
+  // completed -> verified
+  // changesRequired -> inProgress
+  // =====================================================
+
+      // Configured Admin may start KYC verification while an application
+      // Configured Admin may mark KYC as verified while an application
+  // is under review and KYC is under verification.
+  // =====================================================
+
+      // Configured Admin may mark KYC as failed with a customer-visible
+      // reason while an application is under review.
+      // =====================================================
+
+      // is under review.
+      // =====================================================
+
+      // Rejection preserves application ownership and history and requires
+      // a customer-visible reason.
+      // =====================================================
+
+      // Configured Admin may start reviewing a submitted application.
+      //
+      // This operation cannot modify application ownership, Partner type,
+      // applicant-entered information, or approved Partner profile linkage.
+      // =====================================================
+
+      // Configured Admin may request corrections while an application
+      // is under review.
+      // =====================================================
+
+
+      // =====================================================
+
+          // =====================================================
+
+      // =====================================================
+
 
       allow delete: if false;
     }
