@@ -18,15 +18,16 @@
 | Area | Current observation | Status |
 |---|---|---|
 | OTP sign-in | Production MSG91 OTP send and sign-in were reported successful by the operator after the 1 Jan recovery. Broader regression is not yet established. | Working in reported test; regression pending |
-| OTP recovery source | Commit `d513f89` (`fix(auth): enable production MSG91 OTP authentication`) is included in Production commit `f0546b9` and pushed to `origin/suisakhi-prod`. | Source pushed; cloud recovery settings remain separately recorded |
-| Production branch | `suisakhi-prod` HEAD and origin both point to `f0546b9`. The worktree still contains unreviewed Functions/dependency/WhatsApp-secret changes and a backup file. | Shared app sync pushed; remaining diffs held for separate review |
+| OTP recovery source | Production HEAD `5f3f7d6` descends from shared-source commit `f0546b9`; OTP fix `d513f89` is an ancestor of both. | Exact source lineage confirmed |
+| Production branch | `suisakhi-prod` HEAD and origin point to `5f3f7d6`. The worktree still contains unrelated unreviewed Functions/dependency/WhatsApp-secret changes and a backup file. | Pushed source is identified; current local candidates remain uncommitted |
 | UAT branch | `suisakhi-uat` HEAD and origin both point to `d9dfe54`; the shared policy, partner lifecycle, and account-deletion changes are committed. | Shared source sync pushed |
 | Branch relationship | Shared app flows were reconciled and pushed in Production `f0546b9`. Full Git trees remain intentionally different for production OTP/configuration and separate UAT/Production callable gateways, secrets, Firebase settings, and runtime inventory. | Shared source sync complete; cloud parity not established |
 | Production Admin config | After the user's confirmation, the verified production Auth UID was added to `config/admin.adminUids`; console read-back succeeded. A signed-in app Admin/Helpdesk flow has not yet been device-verified. | Mapping applied; app-level verification pending |
 | Firestore/catalogue data | Collection names and live metadata were not fully inventoried or reconciled. Firestore catalogue/customer data is not versioned in Git. | Parity unverified; do not migrate yet |
 | Payments | Razorpay QuickCare code exists in source. Live production credentials, webhooks, reconciliation and end-to-end payment were not validated in this inspection. | Production payment check pending |
-| App Check | Production Android app `com.suisakhi.app` was shown registered with Play Integrity in Firebase Console. This does not validate every API or a Play-distributed build. | Android registration observed |
-| Cloud Functions | The last recorded inventory was production 8 and UAT 33; this is historical, not a fresh count. The production `partnerAvailabilityV2` gateway dispatches five scoped operations, including Measurement assignments and Admin partner/order listing. | Gateway source pushed; current full deployed inventory unverified |
+| App Check | Android app `com.suisakhi.app` is Registered with Play Integrity. Firebase API enforcement is Unenforced for Cloud Firestore, Storage and Authentication. | App registration verified; API enforcement and Play-distributed build behavior remain separate |
+| Cloud Functions | Fresh Console inventory: three active Gen 1 availability functions plus unavailable `processCatalogueViewOriginal`; four active Cloud Run functions (`otpplanbcleanup`, `otpplanbstart`, `otpplanbverify`, `partneravailabilityv2`). `getTailoringOrderPhotoPreview` is absent from the deployed inventory. | Inventory observed; photo callable is a deployment blocker for the proposed Storage read restriction |
+| Firestore recovery | Point-in-time recovery is off. Scheduled backup retention shows no daily or weekly retention configured. | Backup/restore gate open |
 
 ## Change record
 
@@ -224,3 +225,144 @@ replace project-specific gateway/configuration as a byte-for-byte tree sync.
 
 See [v0.6 production pilot implementation report](suisakhi-v06-production-pilot-implementation-report.md)
 for the PASS/FAIL/NOT VERIFIED matrix and scoped next actions.
+
+## Post-auth production pilot gate update — 2 January 2027
+
+This read-only Cloud Console check followed Google account re-authentication.
+No Firebase resources, IAM, secrets, rules, indexes, functions or app releases
+were changed.
+
+### Exact source lineage
+
+- Pushed Production head and `origin/suisakhi-prod`: `5f3f7d6`.
+- Shared-source commit: `f0546b9`, the parent of `5f3f7d6`.
+- OTP fix: `d513f89`, retained in the ancestry of `5f3f7d6`.
+- UAT branch head remains `d9dfe54`.
+
+### Fresh console observations
+
+- Gen 1: `setQuickCarePartnerAvailability`, `setTailorAvailability`, and
+  `updateGarmentCareDeliveryPartnerAvailability` are Active in `us-central1`,
+  Node.js 22. `processCatalogueViewOriginal` is marked Unavailable (last shown
+  deployment 19 December 2026). Determine whether the catalogue upload flow
+  still depends on it before pilot sign-off.
+- Cloud Run functions: `otpplanbcleanup` requires authentication;
+  `otpplanbstart`, `otpplanbverify`, and `partneravailabilityv2` show Public
+  access. All four show active status in `us-central1`. The photo preview
+  callable does not appear in this deployed list.
+- App Check: production Android app `com.suisakhi.app` is Registered with Play
+  Integrity. Firebase API enforcement is Unenforced for Cloud Firestore,
+  Storage and Authentication. This is a status observation, not an instruction
+  to enable enforcement.
+- Secret Manager: `MSG91_AUTH_KEY` version 1 and `OTP_PLAN_B_HMAC_KEY` version
+  1 are Enabled. Both secret permission panels show the default Compute service
+  account with Secret Manager Secret Accessor. Secret values were not viewed.
+- Firestore: 19 manual composite indexes are listed. The Rules editor did not
+  finish loading, so deployed rule contents were not verified in Console.
+- Firestore recovery: point-in-time recovery is disabled; daily and weekly
+  scheduled backup retention show no configured values. No restore was run.
+- Cloud Build source bucket `gcf-sources-563529524313-us-central1` is private,
+  uniform bucket-level access is enabled, and it contains source folders for
+  the three availability functions. Bucket IAM was not conclusively read from
+  the narrow Console permissions table.
+- Project IAM shows the default Compute service account with Cloud Datastore
+  User, Logs Writer and the Production OTP Plan B Auth role. The Firebase Admin
+  SDK service account has Firebase Admin SDK Administrator Service Agent,
+  Firebase App Check Admin and Service Account Token Creator. The project
+  owner account has the legacy Owner role. This inventory is not a least-
+  privilege approval.
+
+### Local candidate checks and limits
+
+- UAT and Production source candidates pass focused Firestore emulator suites:
+  5/5 each. They cover tailor agreement submission, all three safety
+  agreements, changes-requested resubmission, negative submissions including
+  missing `identityDocuments`, and deletion Helpdesk-ticket rules. Some
+  intentionally denied writes log Firestore's 1,000-expression evaluation
+  ceiling while trying overlapping update matches; this remains a rule
+  simplification follow-up.
+- UAT and Production photo authorization helper suites pass 4/4 each. These
+  are unit tests, not Storage Rules integration tests.
+- Storage emulator positive/negative tests remain NOT VERIFIED: the full
+  Storage rules emulator failed during rule initialization and did not execute
+  the test script. Do not treat the direct-read deny candidate as deployable
+  until an emulator or equivalent controlled test passes.
+- Node.js 22 is not installed in the available local toolchains. Emulator
+  regression used Node.js 20 and photo unit tests used Node.js 26. Node.js 22
+  compatibility with the locked dependencies is NOT VERIFIED.
+- Production signing variables and APK artifact are absent. No signed APK was
+  produced.
+- App-level Admin/Helpdesk/Measurement assignments, actual deletion
+  fulfillment, synthetic account deletion and restore, and a complete
+  synthetic tailoring order lifecycle were not run.
+
+### Uncommitted candidate scope; no deployment
+
+The Production and UAT worktrees contain local candidate changes in
+`firebase/firestore.rules`, `firebase/storage.rules`,
+`firebase/photo_functions/index.js`,
+`firebase/photo_functions/order_photo_preview.js`,
+`firebase/photo_functions/test/order_photo_preview.test.js`, and
+`tools/regression/partner_agreement.emulator.test.mjs`. The scoped Firestore
+and Storage rule files match between worktrees; function entrypoints remain
+project-specific. Other dirty files, especially Functions dependency/lockfile,
+WhatsApp and model changes, are excluded.
+
+The Storage candidate denies direct reads for `order_pickup_photos` and
+`measurement_note_photos`, leaving upload rules unchanged. The required
+App-Check-protected `getTailoringOrderPhotoPreview` function is present in
+source but absent from the live inventory. Deploying the Storage rules alone
+would break photo viewing. Prepare an isolated source package from the pushed
+commit plus only reviewed photo-function files, validate it with Node.js 22,
+deploy the callable as an additive first batch, test with authorized synthetic
+accounts, then propose the Storage rule batch. Keep the Firestore rule batch
+separate. Do not deploy the dirty worktree or proceed to these batches until
+their tests and exact resource scope are reviewed and approved.
+
+### 2027-01-02 verified follow-up
+
+This update corrects earlier status notes in this runbook:
+
+- `5f3f7d6` contains the `d513f89` OTP fix and follows `f0546b9`.
+- Clean committed Node 22 install and Functions tests pass (124/124).
+- A disposable, semver-only audit patch including `sharp` 0.35.6 passed the
+  Functions suite (124/124) and photo tests (3/3), leaving 9 moderate
+  advisories and no high/critical ones. It has not been applied to the dirty
+  worktree or production.
+- Production index inventory matches all 19 composites and 3 field overrides.
+- Local rule regressions pass (security 19/19, partner agreement 8/8); they
+  have **not** been deployed to production.
+- Photo preview callable is `ACTIVE` but platform HTTP 403 prevents reaching
+  callable authorization. Keep the Storage read-deny rules disabled.
+- Catalogue processing remains failed due Artifact Registry cache pull
+  authorization. Reauthenticate gcloud and inspect the build principal before
+  making a repository-scoped IAM change.
+- OTP secret bindings and production rules remain unchanged. PITR/backups and
+  deletion execution remain unverified. No production deletion or restore
+  drill has run.
+- Production signing credentials were not present in the inspected app and
+  Android config paths; the release task requires the secure upload-key env
+  vars. Do not use the debug key for pilot evidence.
+
+## 2027-01-02 controlled remediation batch
+
+### Current production state
+
+- `processCatalogueViewOriginal` was deployed from an isolated Node 22 package derived from commit `5f3f7d6`; only that function export was packaged. Node `v22.24.0` `npm ci`, the 69 catalogue tests, and an entrypoint load with the confirmed Storage bucket passed. Cloud Build `0b560e5a-7c70-4a7b-b913-7fc1aa897a8b` succeeded. Live status: `ACTIVE`, Node.js 22, Gen 1 Storage finalize trigger on `suisakhi-prod.firebasestorage.app`, update time 2027-01-02 09:25:13Z.
+- Scoped build access now includes `roles/artifactregistry.reader` and `roles/artifactregistry.writer` for `563529524313-compute@developer.gserviceaccount.com` on `gcf-artifacts` in `us-east1` only.
+- The Cloud Storage service agent has `roles/pubsub.publisher` on `suisakhi-prod`, the documented requirement for the Gen 1 direct Storage trigger. The exact principal is `service-563529524313@gs-project-accounts.iam.gserviceaccount.com`.
+- The tested Firestore rule candidate is deployed. Live ruleset: `fa056b0d-3cef-4205-938d-8b04f42b7370`; deployed SHA-256 matches `d5b9b613948c2771b9e30d9c63ce3560aa109a33e5be1dae338f3fb00208b554`. Serial demo-emulator suites passed 27/27. Production source commit `a6e6f95` and UAT source commit `99cf7a7` were pushed with identical Firestore rules and partner-agreement test blobs.
+- No Storage rules were deployed. The photo-preview Cloud Run service still has no invoker binding and an unauthenticated probe reached platform HTTP 403. Its source requires both Firebase Auth and App Check. Keep current Storage reads until callable transport and positive/negative photo access tests are verified.
+- Firebase reported no artifact cleanup policy for `us-east1`. The function update succeeded despite Firebase CLI returning an error afterward for this cleanup-policy setup. No retention policy was chosen or created.
+
+### Rollback
+
+1. To restore Firestore rules, run from `/private/tmp/suisakhi-prod-firestore-batch/rollback`:
+   `firebase deploy --only firestore:rules --project=suisakhi-prod`
+   The rollback source is the exact pre-deployment live ruleset, SHA-256 `bfac946c708a5c5ca44dcb709956f9fba0d2026614f35f7f9bdb47bfd693d692`.
+2. To remove repository access, remove `roles/artifactregistry.reader` and `roles/artifactregistry.writer` from the build service account on `gcf-artifacts` in `us-east1` with `gcloud artifacts repositories remove-iam-policy-binding`.
+3. To remove Storage trigger publishing, run `gcloud projects remove-iam-policy-binding suisakhi-prod --member=serviceAccount:service-563529524313@gs-project-accounts.iam.gserviceaccount.com --role=roles/pubsub.publisher --condition=None`.
+
+### Pilot test boundary
+
+Use an authorized test customer and the newly onboarded Tailor with synthetic details. Test order creation, offer/assignment, acceptance, measurements, handover, progress and completion only if the app offers a no-charge route. Stop before live payment, settlement, refund or any irreversible customer-data action. Record a pass/fail screenshot or log for each step. A production order has not yet been run by this remediation.
